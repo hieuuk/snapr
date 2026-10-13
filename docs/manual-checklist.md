@@ -1,0 +1,35 @@
+# Manual checklist
+
+`capture`, `hotkeys`, `tray` and `overlay` need a real desktop, so unit tests don't cover them. Run through this before a release. Use `cargo run --release`.
+
+Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` window. Config: `%APPDATA%\clippy\config.toml`.
+
+## Capture modes
+- [ ] Region: drag selects; selection handles (corners and edge midpoints) resize it; Enter saves a PNG of exactly the selection size.
+- [ ] Fullscreen: overlay opens straight in edit; Enter saves a full-monitor PNG.
+- [ ] Window: hover highlights the window under the cursor; click selects it; Enter saves.
+- [ ] Esc cancels from every state; nothing is saved or copied.
+- [ ] Pressing a capture hotkey while the overlay is open does nothing.
+- [ ] Output is on the clipboard (paste into an image editor) and in `save_dir`.
+- [ ] Repeat region on a high-DPI (scaled > 100%) monitor and on a secondary monitor with the cursor on it: saved size equals physical pixels, annotations line up with what was on screen.
+
+## Annotation
+- [ ] Keys 1-5 switch Line / Rect / Note / Blur / Select; toolbar buttons match.
+- [ ] Line (with and without Arrow), Rect, Blur: drawn on screen as in the saved PNG. Blur preview is approximate; the saved blur is the real one.
+- [ ] Note: click, type, Enter places it; Esc discards; clicking elsewhere places it.
+- [ ] Blur hides a line drawn underneath it.
+- [ ] Select: click a shape, drag to move, drag handles to resize, Delete removes.
+- [ ] Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, including after move/resize/delete.
+- [ ] Changing colour or size with a shape selected restyles it (undoable).
+- [ ] Shapes dragged partly outside the selection are clipped in the saved PNG.
+
+## Config hot reload (app stays running)
+- [ ] Change `save_dir`: next capture lands in the new folder.
+- [ ] Change a hotkey: old key stops working, new key works.
+- [ ] Set a hotkey another app owns: app keeps running, `clippy.log` has an error line, other hotkeys still work.
+- [ ] Save an invalid TOML file: `clippy.log` has an error, old config still active.
+- [ ] Toggle `[telemetry] enabled`: `usage.jsonl` starts/stops growing. Note text never appears in it.
+- [ ] Point `save_dir` at an unwritable place: clipboard still receives the image.
+
+## Tray
+- [ ] Tray icon shows; Quit exits the process.

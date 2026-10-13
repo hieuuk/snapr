@@ -1,0 +1,31 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Clippy is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, settings UI, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
+
+## Commands
+
+- Build / run: `cargo run --release` (release is a GUI-subsystem exe with no console; debug keeps the console)
+- All tests: `cargo test`; one test: `cargo test annotate::model::tests::undo_redo_round_trip`
+- Desktop smoke test for capture (ignored by default): `cargo test capture -- --include-ignored --nocapture`
+- Lint: `cargo clippy --all-targets`
+- Overlay, hotkeys and tray have no automated tests; use `docs/manual-checklist.md`.
+
+## Architecture
+
+One long-lived process. `main.rs` sets DPI awareness, loads config, starts telemetry and runs a single eframe app (`overlay::App`) whose window stays hidden until a hotkey fires.
+
+- **Event flow.** Hotkey/tray/config-watcher handlers run on other threads or the OS callback; they push a `Cmd` onto an mpsc channel and call `ctx.request_repaint()`. `App::logic` (which eframe still calls while the window is hidden) drains the channel. `global-hotkey` and `tray-icon` objects must stay on the main thread, which is why config changes are forwarded as `Cmd::ConfigChanged` instead of re-registering hotkeys from the watcher thread.
+- **Capture.** `capture::grab` freezes the monitor under the cursor (xcap) and lists visible windows (topmost first). The overlay then covers exactly that monitor using `SetWindowPos` in physical pixels.
+- **Coordinates.** Everything in the overlay/annotation code is physical image pixels. `k = image_width / screen_width_in_points` converts egui points to pixels each frame instead of trusting `pixels_per_point`.
+- **annotate/** has no UI types. `model.rs`: shapes, hit-testing, move/resize, undo/redo (whole-list snapshots; call `Doc::checkpoint()` before a live drag edit). `render.rs`: rasterises onto the cropped image; blur always samples the original pixels so shapes beneath a blur don't show through. Shapes are kept in full-screen coordinates while editing and translated to selection-local at finish.
+- **Blur preview** on screen is a quarter-res texture built on a worker thread at capture time; the saved blur is the real full-res one, so they differ slightly.
+- **Output** (`output::emit`) runs on a background thread after the overlay hides; clipboard and PNG save are independent (one failing doesn't stop the other).
+- **Config** (`%APPDATA%\clippy\config.toml`) is hot-reloaded: `notify` watches the parent dir (editors save via rename), debounced 200 ms, parsed into `Arc<ArcSwap<Config>>`. A bad file keeps the previous config. Defaults for every field.
+- **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `clippy.log` (only `clippy::` targets, to hide wgpu noise).
+
+## Gotchas
+
+- Default hotkeys are Ctrl+Shift+1/2/3; another app may already own a key. Registration failures are logged and skipped, not fatal.
+- Dependencies are recent (eframe 0.36: `App::ui`/`logic`, not `update`); check the source in `~/.cargo/registry` rather than older docs.
