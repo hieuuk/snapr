@@ -99,6 +99,7 @@ struct Session {
     shot: Shot,
     tex: TextureHandle,
     blur_tex: Option<TextureHandle>,
+    blur_rx: Option<mpsc::Receiver<egui::ColorImage>>,
     phase: Phase,
     sel: Option<Rect>,
     hover_window: Option<Rect>,
@@ -202,6 +203,7 @@ impl App {
             mode,
             tex,
             blur_tex: None,
+            blur_rx: Some(spawn_blur_preview(ctx, &shot.image)),
             phase,
             sel,
             hover_window: None,
@@ -259,11 +261,10 @@ impl eframe::App for App {
                 Cmd::ConfigChanged => self.on_config_changed(),
                 Cmd::Hotkey(id) => {
                     // A second press while the overlay is open is ignored.
-                    if matches!(self.state, State::Idle) {
-                        if let Some(mode) = self.hotkeys.mode_for(id) {
+                    if matches!(self.state, State::Idle)
+                        && let Some(mode) = self.hotkeys.mode_for(id) {
                             self.start(ctx, frame, mode);
                         }
-                    }
                 }
             }
         }
@@ -352,12 +353,11 @@ impl Session {
     }
 
     fn commit_note(&mut self) {
-        if let Some(n) = self.note.take() {
-            if self.doc.add(ShapeKind::Note { pos: to_pos(n.at), text: n.text.clone() }, self.color, self.size).is_some() {
+        if let Some(n) = self.note.take()
+            && self.doc.add(ShapeKind::Note { pos: to_pos(n.at), text: n.text.clone() }, self.color, self.size).is_some() {
                 *self.stats.drawn.entry("note").or_default() += 1;
                 telemetry::event("note", telemetry::note_fields(&n.text));
             }
-        }
     }
 
     fn finish(&mut self, cfg: &Config) -> Outcome {
@@ -421,12 +421,11 @@ impl Session {
                     self.stats.redo += 1;
                     self.selected = None;
                 }
-                if del {
-                    if let Some(id) = self.selected.take() {
+                if del
+                    && let Some(id) = self.selected.take() {
                         self.doc.remove(id);
                         self.stats.deleted += 1;
                     }
-                }
             }
         }
 
@@ -447,12 +446,11 @@ impl Session {
                         .find(|w| w.contains(p.x, p.y))
                         .map(|w| Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32)))
                 });
-                if pressed {
-                    if let Some(w) = self.hover_window {
+                if pressed
+                    && let Some(w) = self.hover_window {
                         self.sel = Some(w);
                         self.enter_edit();
                     }
-                }
             } else if let Some(p) = p {
                 if pressed {
                     self.drag = Drag::Selecting(p);
@@ -522,12 +520,12 @@ impl Session {
         let Some(sel) = self.sel else { return Outcome::Continue };
         let sel_pt = rect_pt(sel);
 
-        // blur preview texture (quarter-res, built lazily on first use)
-        let need_blur = self.doc.shapes.iter().any(|s| matches!(s.kind, ShapeKind::Blur { .. }))
-            || (self.tool == Tool::Blur);
-        if need_blur && self.blur_tex.is_none() {
-            self.blur_tex = Some(make_blur_texture(ctx, &self.shot.image));
-        }
+        // blur preview texture: built on a worker thread at capture time, picked up when ready
+        if self.blur_tex.is_none()
+            && let Some(img) = self.blur_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                self.blur_tex = Some(ctx.load_texture("blur", img, TextureOptions::LINEAR));
+                self.blur_rx = None;
+            }
 
         let clip = painter.with_clip_rect(sel_pt);
         let col = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
@@ -638,15 +636,13 @@ impl Session {
 
     fn begin_drag(&mut self, p: Pos2, sel: Rect) -> Drag {
         // 1. selected shape's own handles (select tool)
-        if self.tool == Tool::Select {
-            if let Some(sh) = self.selected.and_then(|id| self.doc.shapes.iter().find(|s| s.id == id)) {
-                if let Some(h) = sh.handle_at(to_pos(p)) {
+        if self.tool == Tool::Select
+            && let Some(sh) = self.selected.and_then(|id| self.doc.shapes.iter().find(|s| s.id == id))
+                && let Some(h) = sh.handle_at(to_pos(p)) {
                     let id = sh.id;
                     self.doc.checkpoint();
                     return Drag::ResizeShape(id, h);
                 }
-            }
-        }
         // 2. selection handles
         for h in SEL_HANDLES {
             if sel_handle_pos(sel, h).distance(p) <= annotate::HANDLE_R {
@@ -842,13 +838,17 @@ impl Session {
 }
 
 /// Quarter-resolution blurred copy of the screen, used only for the on-screen blur preview.
-fn make_blur_texture(ctx: &egui::Context, img: &image::RgbaImage) -> TextureHandle {
-    let (w, h) = img.dimensions();
-    let small = image::imageops::resize(img, (w / 4).max(1), (h / 4).max(1), image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::blur(&small, 2.0);
-    ctx.load_texture(
-        "blur",
-        egui::ColorImage::from_rgba_unmultiplied([blurred.width() as usize, blurred.height() as usize], blurred.as_raw()),
-        TextureOptions::LINEAR,
-    )
+/// Computed on a worker thread; the result arrives on the returned channel.
+fn spawn_blur_preview(ctx: &egui::Context, img: &image::RgbaImage) -> mpsc::Receiver<egui::ColorImage> {
+    let (tx, rx) = mpsc::channel();
+    let (img, ctx) = (img.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let (w, h) = img.dimensions();
+        let small = image::imageops::resize(&img, (w / 4).max(1), (h / 4).max(1), image::imageops::FilterType::Triangle);
+        let blurred = image::imageops::blur(&small, 2.0);
+        let ci = egui::ColorImage::from_rgba_unmultiplied([blurred.width() as usize, blurred.height() as usize], blurred.as_raw());
+        let _ = tx.send(ci);
+        ctx.request_repaint();
+    });
+    rx
 }

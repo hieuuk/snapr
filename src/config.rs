@@ -99,11 +99,10 @@ impl Config {
 /// `#rrggbb` -> RGBA. Falls back to opaque red on bad input.
 pub fn parse_color(s: &str) -> [u8; 4] {
     let h = s.trim().trim_start_matches('#');
-    if h.len() == 6 {
-        if let Ok(v) = u32::from_str_radix(h, 16) {
+    if h.len() == 6
+        && let Ok(v) = u32::from_str_radix(h, 16) {
             return [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255];
         }
-    }
     [255, 48, 48, 255]
 }
 
@@ -173,11 +172,10 @@ pub fn watch(
     let (tx, rx) = mpsc::channel::<()>();
     let name = path.file_name().map(|n| n.to_owned());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            if ev.paths.iter().any(|p| p.file_name().map(|n| n.to_owned()) == name) {
+        if let Ok(ev) = res
+            && ev.paths.iter().any(|p| p.file_name().map(|n| n.to_owned()) == name) {
                 let _ = tx.send(());
             }
-        }
     })?;
     watcher.watch(path.parent().unwrap_or(Path::new(".")), RecursiveMode::NonRecursive)?;
     std::thread::spawn(move || {

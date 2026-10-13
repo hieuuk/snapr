@@ -42,8 +42,10 @@ pub const HANDLE_R: f32 = 8.0;
 
 /// Note font height in px for a given shape size.
 pub fn note_px(size: f32) -> f32 {
-    size * 5.0
+    size * NOTE_SCALE
 }
+
+const NOTE_SCALE: f32 = 8.0;
 
 pub fn normalize(a: Pos, b: Pos) -> (Pos, Pos) {
     (pos(a.x.min(b.x), a.y.min(b.y)), pos(a.x.max(b.x), a.y.max(b.y)))
@@ -140,7 +142,7 @@ impl Shape {
             (ShapeKind::Note { pos: p, .. }, Handle::BR) => {
                 // Resizing a note scales its font so the bottom edge follows the pointer.
                 let height = (to.y - p.y).max(5.0);
-                self.size = (height / 1.2) / 5.0;
+                self.size = (height / 1.2) / NOTE_SCALE;
             }
             (ShapeKind::Rect { a, b } | ShapeKind::Blur { a, b }, h) => {
                 let (mut l, mut r) = (lo, hi);
@@ -361,7 +363,7 @@ mod tests {
         let mut d = Doc::default();
         let id = d.add(ShapeKind::Note { pos: pos(0.0, 0.0), text: "hi".into() }, RED, 3.0).unwrap();
         let s = d.get_mut(id).unwrap();
-        s.resize(Handle::BR, pos(40.0, 36.0)); // height 36 -> size 6
+        s.resize(Handle::BR, pos(40.0, 57.6)); // height 57.6 -> size 6
         assert!((s.size - 6.0).abs() < 1e-3);
     }
 }
