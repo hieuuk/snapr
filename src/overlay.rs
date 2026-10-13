@@ -65,10 +65,12 @@ enum Phase {
 enum Drag {
     None,
     Selecting(Pos2),
-    ResizeSel(i8, i8),
+    /// Handle direction plus the selection rect at drag start.
+    ResizeSel(i8, i8, Rect),
     Draw(Pos2),
     Move(u64, Pos2),
-    ResizeShape(u64, Handle),
+    /// Shape id, handle, and the fixed opposite corner for rect-like shapes.
+    ResizeShape(u64, Handle, Option<Pos>),
 }
 
 struct NoteEdit {
@@ -110,6 +112,10 @@ struct Session {
     arrow: bool,
     drag: Drag,
     selected: Option<u64>,
+    /// Snapshot taken when a move/resize drag starts; committed as one undo step on release.
+    edit_before: Option<Vec<annotate::Shape>>,
+    /// Toolbar restyle of the selected shape has already pushed its undo step this interaction.
+    style_checkpointed: bool,
     note: Option<NoteEdit>,
     stats: Stats,
     opened: Instant,
@@ -214,6 +220,8 @@ impl App {
             arrow: false,
             drag: Drag::None,
             selected: None,
+            edit_before: None,
+            style_checkpointed: false,
             note: None,
             stats: Stats::default(),
             opened: now,
@@ -245,7 +253,11 @@ fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), 
     });
     if let Some(hwnd) = hwnd {
         unsafe {
-            SetWindowPos(hwnd, HWND_TOPMOST, origin.0, origin.1, size.0 as i32, size.1 as i32, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            // Twice: moving onto a monitor with a different scale makes winit rescale the window
+            // (WM_DPICHANGED); the second call runs after that and pins the exact physical rect.
+            for _ in 0..2 {
+                SetWindowPos(hwnd, HWND_TOPMOST, origin.0, origin.1, size.0 as i32, size.1 as i32, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
             SetForegroundWindow(hwnd);
         }
     }
@@ -639,14 +651,14 @@ impl Session {
         if self.tool == Tool::Select
             && let Some(sh) = self.selected.and_then(|id| self.doc.shapes.iter().find(|s| s.id == id))
                 && let Some(h) = sh.handle_at(to_pos(p)) {
-                    let id = sh.id;
-                    self.doc.checkpoint();
-                    return Drag::ResizeShape(id, h);
+                    let (id, anchor) = (sh.id, sh.corner_anchor(h));
+                    self.edit_before = Some(self.doc.begin_edit());
+                    return Drag::ResizeShape(id, h, anchor);
                 }
         // 2. selection handles
         for h in SEL_HANDLES {
             if sel_handle_pos(sel, h).distance(p) <= annotate::HANDLE_R {
-                return Drag::ResizeSel(h.0, h.1);
+                return Drag::ResizeSel(h.0, h.1, sel);
             }
         }
         // 3. tools
@@ -655,7 +667,7 @@ impl Session {
                 self.selected = self.doc.hit(to_pos(p));
                 match self.selected {
                     Some(id) => {
-                        self.doc.checkpoint();
+                        self.edit_before = Some(self.doc.begin_edit());
                         Drag::Move(id, p)
                     }
                     None => Drag::None,
@@ -679,23 +691,23 @@ impl Session {
 
     fn update_drag(&mut self, p: Pos2, bounds: Rect) {
         match self.drag {
-            Drag::ResizeSel(hx, hy) => {
-                if let Some(sel) = self.sel {
-                    let (mut x0, mut y0, mut x1, mut y1) = (sel.min.x, sel.min.y, sel.max.x, sel.max.y);
-                    match hx {
-                        -1 => x0 = p.x,
-                        1 => x1 = p.x,
-                        _ => {}
-                    }
-                    match hy {
-                        -1 => y0 = p.y,
-                        1 => y1 = p.y,
-                        _ => {}
-                    }
-                    let r = Rect::from_two_pos(pos2(x0, y0), pos2(x1, y1)).intersect(bounds);
-                    if r.width() >= 4.0 && r.height() >= 4.0 {
-                        self.sel = Some(r);
-                    }
+            Drag::ResizeSel(hx, hy, orig) => {
+                // Always rebuilt from the rect at drag start, so dragging past the opposite
+                // edge flips around it instead of collapsing.
+                let (mut x0, mut y0, mut x1, mut y1) = (orig.min.x, orig.min.y, orig.max.x, orig.max.y);
+                match hx {
+                    -1 => x0 = p.x,
+                    1 => x1 = p.x,
+                    _ => {}
+                }
+                match hy {
+                    -1 => y0 = p.y,
+                    1 => y1 = p.y,
+                    _ => {}
+                }
+                let r = Rect::from_two_pos(pos2(x0, y0), pos2(x1, y1)).intersect(bounds);
+                if r.width() >= 4.0 && r.height() >= 4.0 {
+                    self.sel = Some(r);
                 }
             }
             Drag::Move(id, last) => {
@@ -704,9 +716,12 @@ impl Session {
                 }
                 self.drag = Drag::Move(id, p);
             }
-            Drag::ResizeShape(id, h) => {
+            Drag::ResizeShape(id, h, anchor) => {
                 if let Some(s) = self.doc.get_mut(id) {
-                    s.resize(h, to_pos(p));
+                    match anchor {
+                        Some(a) => s.resize_anchored(a, to_pos(p)),
+                        None => s.resize(h, to_pos(p)),
+                    }
                 }
             }
             _ => {}
@@ -727,13 +742,19 @@ impl Session {
                     *self.stats.drawn.entry(name).or_default() += 1;
                 }
             }
-            Drag::Move(..) => {
+            d @ (Drag::Move(..) | Drag::ResizeShape(..)) => {
                 self.doc.prune_empty();
-                self.stats.moved += 1;
-            }
-            Drag::ResizeShape(..) => {
-                self.doc.prune_empty();
-                self.stats.resized += 1;
+                if let Some(before) = self.edit_before.take() {
+                    let changed = before != self.doc.shapes;
+                    self.doc.commit_edit(before);
+                    if changed {
+                        if matches!(d, Drag::Move(..)) {
+                            self.stats.moved += 1;
+                        } else {
+                            self.stats.resized += 1;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -803,13 +824,17 @@ impl Session {
                             .stroke(Stroke::new(if active { 2.0 } else { 1.0 }, if active { Color32::WHITE } else { Color32::DARK_GRAY }));
                         if ui.add(b).clicked() {
                             self.color = c;
-                            self.restyle_selected();
+                            self.restyle_selected(true, false);
+                            self.style_checkpointed = false; // a click is one discrete step
                         }
                     }
                     ui.separator();
                     let r = ui.add(egui::DragValue::new(&mut self.size).range(1.0..=40.0).speed(0.2).prefix("size "));
                     if r.changed() {
-                        self.restyle_selected();
+                        self.restyle_selected(false, true);
+                    }
+                    if r.drag_stopped() || r.lost_focus() {
+                        self.style_checkpointed = false;
                     }
                     ui.checkbox(&mut self.arrow, "Arrow");
                     ui.separator();
@@ -825,12 +850,19 @@ impl Session {
         result
     }
 
-    /// Apply the toolbar's colour/size to the selected shape, undoably.
-    fn restyle_selected(&mut self) {
-        if let Some(id) = self.selected {
+    /// Apply the changed toolbar attribute(s) to the selected shape: one undo step per
+    /// interaction (a size drag is many `changed()` frames), and only what changed.
+    fn restyle_selected(&mut self, color: bool, size: bool) {
+        let Some(id) = self.selected else { return };
+        if !self.style_checkpointed {
             self.doc.checkpoint();
-            if let Some(s) = self.doc.get_mut(id) {
+            self.style_checkpointed = true;
+        }
+        if let Some(s) = self.doc.get_mut(id) {
+            if color {
                 s.color = self.color;
+            }
+            if size {
                 s.size = self.size;
             }
         }

@@ -133,7 +133,30 @@ impl Shape {
         }
     }
 
-    /// Drag `h` to `to`.
+    /// For rect-like shapes: the corner opposite `h`, which stays fixed while `h` is dragged.
+    pub fn corner_anchor(&self, h: Handle) -> Option<Pos> {
+        if !matches!(self.kind, ShapeKind::Rect { .. } | ShapeKind::Blur { .. }) {
+            return None;
+        }
+        let (lo, hi) = self.bounds();
+        match h {
+            Handle::TL => Some(hi),
+            Handle::TR => Some(pos(lo.x, hi.y)),
+            Handle::BL => Some(pos(hi.x, lo.y)),
+            Handle::BR => Some(lo),
+            _ => None,
+        }
+    }
+
+    /// Rect-like shapes: span `anchor` to `to`, so dragging past the anchor flips cleanly.
+    pub fn resize_anchored(&mut self, anchor: Pos, to: Pos) {
+        if let ShapeKind::Rect { a, b } | ShapeKind::Blur { a, b } = &mut self.kind {
+            *a = anchor;
+            *b = to;
+        }
+    }
+
+    /// Drag `h` to `to`. Rect-like shapes should use `resize_anchored` during a live drag.
     pub fn resize(&mut self, h: Handle, to: Pos) {
         let (lo, hi) = self.bounds();
         match (&mut self.kind, h) {
@@ -183,6 +206,19 @@ impl Doc {
     pub fn checkpoint(&mut self) {
         self.undo.push(self.shapes.clone());
         self.redo.clear();
+    }
+
+    /// Start a live edit (move/resize drag). Pair with `commit_edit`.
+    pub fn begin_edit(&self) -> Vec<Shape> {
+        self.shapes.clone()
+    }
+
+    /// End a live edit: one undo step if anything changed, nothing at all if not.
+    pub fn commit_edit(&mut self, before: Vec<Shape>) {
+        if before != self.shapes {
+            self.undo.push(before);
+            self.redo.clear();
+        }
     }
 
     /// Add a shape. Returns None (and changes nothing) if it has no extent.
@@ -356,6 +392,44 @@ mod tests {
         assert!(d.shapes.is_empty());
         d.undo();
         assert_eq!(d.shapes.len(), 1);
+    }
+
+    #[test]
+    fn noop_edit_keeps_redo_and_adds_no_undo() {
+        let mut d = Doc::default();
+        rect(&mut d, (0.0, 0.0), (10.0, 10.0));
+        rect(&mut d, (20.0, 20.0), (30.0, 30.0));
+        d.undo();
+        let before = d.begin_edit();
+        d.commit_edit(before); // clicked a shape, moved nothing
+        assert!(d.redo(), "redo must survive a no-op edit");
+        assert_eq!(d.shapes.len(), 2);
+    }
+
+    #[test]
+    fn real_edit_is_one_undo_step() {
+        let mut d = Doc::default();
+        let id = rect(&mut d, (0.0, 0.0), (10.0, 10.0));
+        let before = d.begin_edit();
+        for _ in 0..5 {
+            d.get_mut(id).unwrap().translate(10.0, 0.0);
+        }
+        d.commit_edit(before);
+        assert!(d.undo());
+        assert_eq!(d.shapes[0].bounds().0, pos(0.0, 0.0));
+    }
+
+    #[test]
+    fn resize_through_opposite_corner_keeps_anchor() {
+        let mut d = Doc::default();
+        let id = rect(&mut d, (10.0, 10.0), (50.0, 50.0));
+        let s = d.get_mut(id).unwrap();
+        let anchor = s.corner_anchor(Handle::BR).unwrap();
+        assert_eq!(anchor, pos(10.0, 10.0));
+        s.resize_anchored(anchor, pos(0.0, 0.0));
+        assert_eq!(s.bounds(), (pos(0.0, 0.0), pos(10.0, 10.0)));
+        s.resize_anchored(anchor, pos(-5.0, -5.0));
+        assert_eq!(s.bounds(), (pos(-5.0, -5.0), pos(10.0, 10.0)));
     }
 
     #[test]

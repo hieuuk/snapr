@@ -44,6 +44,15 @@ pub struct Emitted {
 }
 
 pub fn emit(img: &RgbaImage, cfg: &Config) -> Emitted {
+    // Clipboard first: it needs only raw pixels, so a slow or hung save target (dead network
+    // share, PNG encode of a big shot) never delays the paste.
+    let clipboard_ok = match copy_clipboard(img) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("clipboard failed: {e}");
+            false
+        }
+    };
     let t = std::time::Instant::now();
     let saved = match save_png(img, &cfg.save_dir, &cfg.filename_format) {
         Ok(p) => std::fs::metadata(&p).ok().map(|m| m.len()),
@@ -53,13 +62,6 @@ pub fn emit(img: &RgbaImage, cfg: &Config) -> Emitted {
         }
     };
     let save_ms = t.elapsed().as_millis();
-    let clipboard_ok = match copy_clipboard(img) {
-        Ok(()) => true,
-        Err(e) => {
-            log::error!("clipboard failed: {e}");
-            false
-        }
-    };
     Emitted { saved_bytes: saved, save_ms, clipboard_ok }
 }
 
