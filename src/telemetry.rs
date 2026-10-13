@@ -10,6 +10,7 @@ use std::sync::{OnceLock, mpsc};
 
 enum Msg {
     Line(String),
+    #[allow(dead_code)] // only sent by `flush`, which tests use
     Flush(mpsc::Sender<()>),
 }
 
@@ -76,6 +77,7 @@ impl Telemetry {
     }
 
     /// Block until everything queued so far is on disk.
+    #[allow(dead_code)]
     pub fn flush(&self) {
         let (ack_tx, ack_rx) = mpsc::channel();
         if self.tx.send(Msg::Flush(ack_tx)).is_ok() {

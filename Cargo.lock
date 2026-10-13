@@ -912,12 +912,14 @@ dependencies = [
  "imageproc",
  "log",
  "notify",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "simplelog",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "tray-icon",
+ "windows-sys 0.61.2",
  "xcap",
 ]
 

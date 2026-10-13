@@ -1,0 +1,854 @@
+//! The eframe app: owns hotkeys + tray, and shows the frozen-screen editor on demand.
+//! All editor coordinates are physical image pixels; `k` converts egui points -> pixels.
+
+use crate::annotate::{self, Doc, Handle, Pos, ShapeKind, pos, render};
+use crate::capture::{self, Mode, Shot};
+use crate::config::{self, Config, Shared, parse_color};
+use crate::hotkeys::Hotkeys;
+use crate::{output, telemetry};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2, pos2, vec2,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::mpsc;
+use std::time::Instant;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+};
+
+pub enum Cmd {
+    Hotkey(u32),
+    ConfigChanged,
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    Line,
+    Rect,
+    Note,
+    Blur,
+    Select,
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Line => "line",
+            Tool::Rect => "rect",
+            Tool::Note => "note",
+            Tool::Blur => "blur",
+            Tool::Select => "select",
+        }
+    }
+    fn from_name(s: &str) -> Tool {
+        match s {
+            "line" => Tool::Line,
+            "note" => Tool::Note,
+            "blur" => Tool::Blur,
+            "select" => Tool::Select,
+            _ => Tool::Rect,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Pick,
+    Edit,
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    None,
+    Selecting(Pos2),
+    ResizeSel(i8, i8),
+    Draw(Pos2),
+    Move(u64, Pos2),
+    ResizeShape(u64, Handle),
+}
+
+struct NoteEdit {
+    at: Pos2,
+    text: String,
+    fresh: bool,
+}
+
+#[derive(Default)]
+struct Stats {
+    drawn: BTreeMap<&'static str, u32>,
+    undo: u32,
+    redo: u32,
+    moved: u32,
+    resized: u32,
+    deleted: u32,
+    tool_switches: u32,
+}
+
+enum Outcome {
+    Continue,
+    Cancel,
+    Done(image::RgbaImage, Option<Rect>),
+}
+
+struct Session {
+    mode: Mode,
+    shot: Shot,
+    tex: TextureHandle,
+    blur_tex: Option<TextureHandle>,
+    phase: Phase,
+    sel: Option<Rect>,
+    hover_window: Option<Rect>,
+    doc: Doc,
+    tool: Tool,
+    color: [u8; 4],
+    size: f32,
+    arrow: bool,
+    drag: Drag,
+    selected: Option<u64>,
+    note: Option<NoteEdit>,
+    stats: Stats,
+    opened: Instant,
+    edit_started: Option<Instant>,
+    pick_ms: u128,
+    palette: Vec<[u8; 4]>,
+    note_bg: bool,
+}
+
+enum State {
+    Idle,
+    Active(Box<Session>),
+}
+
+pub struct App {
+    rx: mpsc::Receiver<Cmd>,
+    cfg: Shared,
+    hotkeys: Hotkeys,
+    state: State,
+    _tray: tray_icon::TrayIcon,
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Shared, cfg_path: std::path::PathBuf) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let mut hotkeys = Hotkeys::new()?;
+        hotkeys.apply(&cfg.load().hotkeys);
+
+        let ctx = cc.egui_ctx.clone();
+        let t = tx.clone();
+        global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e: global_hotkey::GlobalHotKeyEvent| {
+            if e.state == global_hotkey::HotKeyState::Pressed {
+                let _ = t.send(Cmd::Hotkey(e.id));
+                ctx.request_repaint();
+            }
+        }));
+        let ctx = cc.egui_ctx.clone();
+        let t = tx.clone();
+        tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e: tray_icon::menu::MenuEvent| {
+            let _ = t.send(Cmd::Quit);
+            ctx.request_repaint();
+        }));
+        let tray = crate::tray::build()?;
+
+        let ctx = cc.egui_ctx.clone();
+        let watcher = config::watch(cfg_path, cfg.clone(), move || {
+            let _ = tx.send(Cmd::ConfigChanged);
+            ctx.request_repaint();
+        })
+        .map_err(|e| e.to_string())?;
+
+        telemetry::event("app_start", json!({ "version": env!("CARGO_PKG_VERSION") }));
+        Ok(Self { rx, cfg, hotkeys, state: State::Idle, _tray: tray, _watcher: watcher })
+    }
+
+    fn on_config_changed(&mut self) {
+        let c = self.cfg.load();
+        self.hotkeys.apply(&c.hotkeys);
+        telemetry::set_enabled(c.telemetry.enabled, c.telemetry.max_file_mb);
+        telemetry::event("config_reload", json!({}));
+    }
+
+    fn start(&mut self, ctx: &egui::Context, frame: &eframe::Frame, mode: Mode) {
+        let t0 = Instant::now();
+        let shot = match capture::grab() {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("capture failed: {e}");
+                telemetry::event("capture_failed", json!({ "mode": mode.name() }));
+                return;
+            }
+        };
+        let grab_ms = t0.elapsed().as_millis();
+        let (w, h) = shot.image.dimensions();
+        let tex = ctx.load_texture(
+            "shot",
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], shot.image.as_raw()),
+            TextureOptions::LINEAR,
+        );
+        place_window(ctx, frame, shot.origin, (w, h));
+
+        let cfg = self.cfg.load();
+        let palette: Vec<[u8; 4]> = cfg.annotate.palette.iter().map(|s| parse_color(s)).collect();
+        let (phase, sel) = match mode {
+            Mode::Fullscreen => (Phase::Edit, Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32)))),
+            _ => (Phase::Pick, None),
+        };
+        let now = Instant::now();
+        let session = Session {
+            mode,
+            tex,
+            blur_tex: None,
+            phase,
+            sel,
+            hover_window: None,
+            doc: Doc::default(),
+            tool: Tool::from_name(&cfg.annotate.default_tool),
+            color: parse_color(&cfg.annotate.default_color),
+            size: cfg.annotate.default_size.clamp(1.0, 40.0),
+            arrow: false,
+            drag: Drag::None,
+            selected: None,
+            note: None,
+            stats: Stats::default(),
+            opened: now,
+            edit_started: (phase == Phase::Edit).then_some(now),
+            pick_ms: 0,
+            palette,
+            note_bg: cfg.annotate.note_background,
+            shot,
+        };
+        telemetry::event(
+            "overlay_open",
+            json!({ "mode": mode.name(), "grab_ms": grab_ms, "latency_ms": t0.elapsed().as_millis(),
+                    "monitor_w": w, "monitor_h": h, "scale": session.shot.scale_factor }),
+        );
+        self.state = State::Active(Box::new(session));
+    }
+
+    fn go_idle(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.state = State::Idle;
+    }
+}
+
+/// Cover exactly the monitor (physical pixels), topmost, and take focus.
+fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), size: (u32, u32)) {
+    let hwnd = frame.window_handle().ok().and_then(|h| match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
+    });
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            SetWindowPos(hwnd, HWND_TOPMOST, origin.0, origin.1, size.0 as i32, size.1 as i32, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        while let Ok(cmd) = self.rx.try_recv() {
+            match cmd {
+                Cmd::Quit => std::process::exit(0),
+                Cmd::ConfigChanged => self.on_config_changed(),
+                Cmd::Hotkey(id) => {
+                    // A second press while the overlay is open is ignored.
+                    if matches!(self.state, State::Idle) {
+                        if let Some(mode) = self.hotkeys.mode_for(id) {
+                            self.start(ctx, frame, mode);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let State::Active(mut s) = std::mem::replace(&mut self.state, State::Idle) else { return };
+        let cfg = self.cfg.load_full();
+        match s.frame(&ctx, ui, &cfg) {
+            Outcome::Continue => self.state = State::Active(s),
+            Outcome::Cancel => {
+                self.go_idle(&ctx);
+                telemetry::event("capture", s.report("cancelled"));
+            }
+            Outcome::Done(img, sel) => {
+                self.go_idle(&ctx);
+                let mut report = s.report("finished");
+                // Encode + write + clipboard off the UI thread so the next hotkey is never blocked.
+                std::thread::spawn(move || {
+                    let e = output::emit(&img, &cfg);
+                    if let Some(obj) = report.as_object_mut() {
+                        obj.extend(
+                            json!({
+                                "sel_w": sel.map(|r| r.width()), "sel_h": sel.map(|r| r.height()),
+                                "png_bytes": e.saved_bytes, "save_ms": e.save_ms, "clipboard_ok": e.clipboard_ok,
+                            })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                        );
+                    }
+                    telemetry::event("capture", report);
+                });
+            }
+        }
+    }
+
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn to_pos(p: Pos2) -> Pos {
+    pos(p.x, p.y)
+}
+fn to_pos2(p: Pos) -> Pos2 {
+    pos2(p.x, p.y)
+}
+
+const SEL_HANDLES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+
+fn sel_handle_pos(r: Rect, h: (i8, i8)) -> Pos2 {
+    pos2(r.min.x + (h.0 + 1) as f32 * 0.5 * r.width(), r.min.y + (h.1 + 1) as f32 * 0.5 * r.height())
+}
+
+impl Session {
+    fn report(&self, outcome: &str) -> serde_json::Value {
+        json!({
+            "mode": self.mode.name(),
+            "outcome": outcome,
+            "pick_ms": self.pick_ms,
+            "edit_ms": self.edit_started.map(|t| t.elapsed().as_millis()).unwrap_or(0),
+            "total_ms": self.opened.elapsed().as_millis(),
+            "shapes_drawn": self.stats.drawn,
+            "undo": self.stats.undo, "redo": self.stats.redo,
+            "moved": self.stats.moved, "resized": self.stats.resized, "deleted": self.stats.deleted,
+            "tool_switches": self.stats.tool_switches,
+            "tool": self.tool.name(), "size": self.size,
+            "color": format!("#{:02x}{:02x}{:02x}", self.color[0], self.color[1], self.color[2]),
+        })
+    }
+
+    fn set_tool(&mut self, t: Tool) {
+        if self.tool != t {
+            self.tool = t;
+            self.stats.tool_switches += 1;
+            self.selected = None;
+        }
+    }
+
+    fn enter_edit(&mut self) {
+        self.phase = Phase::Edit;
+        self.pick_ms = self.opened.elapsed().as_millis();
+        self.edit_started = Some(Instant::now());
+    }
+
+    fn commit_note(&mut self) {
+        if let Some(n) = self.note.take() {
+            if self.doc.add(ShapeKind::Note { pos: to_pos(n.at), text: n.text.clone() }, self.color, self.size).is_some() {
+                *self.stats.drawn.entry("note").or_default() += 1;
+                telemetry::event("note", telemetry::note_fields(&n.text));
+            }
+        }
+    }
+
+    fn finish(&mut self, cfg: &Config) -> Outcome {
+        let (w, h) = self.shot.image.dimensions();
+        let Some(sel) = self.sel else { return Outcome::Cancel };
+        let full = Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32));
+        let r = sel.intersect(full);
+        let (x, y) = (r.min.x.round() as u32, r.min.y.round() as u32);
+        let (cw, ch) = ((r.width().round() as u32).min(w - x), (r.height().round() as u32).min(h - y));
+        if cw == 0 || ch == 0 {
+            return Outcome::Cancel;
+        }
+        let crop = image::imageops::crop_imm(&self.shot.image, x, y, cw, ch).to_image();
+        let mut doc = self.doc.clone();
+        for s in &mut doc.shapes {
+            s.translate(-(x as f32), -(y as f32));
+        }
+        Outcome::Done(render::render(&crop, &doc, cfg.annotate.note_background), Some(r))
+    }
+
+    fn frame(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, cfg: &Config) -> Outcome {
+        let screen = ctx.content_rect();
+        let (iw, ih) = self.shot.image.dimensions();
+        let k = (iw as f32 / screen.width() + ih as f32 / screen.height()) * 0.5; // px per point
+        let to_pt = |p: Pos2| pos2(screen.min.x + p.x / k, screen.min.y + p.y / k);
+        let to_px = |p: Pos2| pos2((p.x - screen.min.x) * k, (p.y - screen.min.y) * k);
+        let rect_pt = |r: Rect| Rect::from_min_max(to_pt(r.min), to_pt(r.max));
+        let img_rect = Rect::from_min_size(Pos2::ZERO, vec2(iw as f32, ih as f32));
+
+        // ---- keyboard
+        let note_open = self.note.is_some();
+        if !note_open {
+            let (esc, enter, del, undo, redo, keys) = ctx.input(|i| {
+                let cmd = i.modifiers.command;
+                (
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Enter),
+                    i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                    cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
+                    cmd && ((i.modifiers.shift && i.key_pressed(Key::Z)) || i.key_pressed(Key::Y)),
+                    [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].map(|k| i.key_pressed(k)),
+                )
+            });
+            if esc {
+                return Outcome::Cancel;
+            }
+            if self.phase == Phase::Edit {
+                if enter {
+                    return self.finish(cfg);
+                }
+                for (i, t) in [Tool::Line, Tool::Rect, Tool::Note, Tool::Blur, Tool::Select].into_iter().enumerate() {
+                    if keys[i] {
+                        self.set_tool(t);
+                    }
+                }
+                if undo && self.doc.undo() {
+                    self.stats.undo += 1;
+                    self.selected = None;
+                }
+                if redo && self.doc.redo() {
+                    self.stats.redo += 1;
+                    self.selected = None;
+                }
+                if del {
+                    if let Some(id) = self.selected.take() {
+                        self.doc.remove(id);
+                        self.stats.deleted += 1;
+                    }
+                }
+            }
+        }
+
+        // ---- pointer
+        let (pressed, down, released, latest) = ctx.input(|i| {
+            (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos())
+        });
+        let p = latest.map(to_px).map(|p| pos2(p.x.clamp(0.0, iw as f32), p.y.clamp(0.0, ih as f32)));
+        let over_ui = ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input();
+
+        if self.phase == Phase::Pick {
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+            if self.mode == Mode::Window {
+                self.hover_window = p.and_then(|p| {
+                    self.shot
+                        .windows
+                        .iter()
+                        .find(|w| w.contains(p.x, p.y))
+                        .map(|w| Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32)))
+                });
+                if pressed {
+                    if let Some(w) = self.hover_window {
+                        self.sel = Some(w);
+                        self.enter_edit();
+                    }
+                }
+            } else if let Some(p) = p {
+                if pressed {
+                    self.drag = Drag::Selecting(p);
+                }
+                if let Drag::Selecting(start) = self.drag {
+                    self.sel = Some(Rect::from_two_pos(start, p));
+                    if released {
+                        self.drag = Drag::None;
+                        if self.sel.is_some_and(|r| r.width() >= 4.0 && r.height() >= 4.0) {
+                            self.enter_edit();
+                        } else {
+                            self.sel = None;
+                        }
+                    }
+                }
+            }
+        } else if let (Some(p), Some(sel)) = (p, self.sel) {
+            if pressed && !over_ui {
+                if self.note.is_some() {
+                    self.commit_note();
+                } else {
+                    self.drag = self.begin_drag(p, sel);
+                }
+            }
+            if down {
+                self.update_drag(p, img_rect);
+            }
+            if released {
+                self.end_drag(p);
+            }
+            if self.tool != Tool::Select && sel.contains(p) {
+                ctx.set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
+
+        // ---- paint
+        let painter = ui.painter().clone();
+        painter.image(self.tex.id(), screen, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let bright = self.sel.or(self.hover_window);
+        let dim = Color32::from_black_alpha(150);
+        match bright {
+            Some(b) => {
+                let b = rect_pt(b);
+                painter.rect_filled(Rect::from_min_max(screen.min, pos2(screen.max.x, b.min.y)), 0.0, dim);
+                painter.rect_filled(Rect::from_min_max(pos2(screen.min.x, b.max.y), screen.max), 0.0, dim);
+                painter.rect_filled(Rect::from_min_max(pos2(screen.min.x, b.min.y), pos2(b.min.x, b.max.y)), 0.0, dim);
+                painter.rect_filled(Rect::from_min_max(pos2(b.max.x, b.min.y), pos2(screen.max.x, b.max.y)), 0.0, dim);
+                painter.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+                let label = format!("{} x {}", bright.unwrap().width().round(), bright.unwrap().height().round());
+                painter.text(
+                    pos2(b.min.x, (b.min.y - 4.0).max(screen.min.y + 14.0)),
+                    Align2::LEFT_BOTTOM,
+                    label,
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+            }
+            None => {
+                painter.rect_filled(screen, 0.0, dim);
+            }
+        }
+        if self.phase == Phase::Pick {
+            let hint = if self.mode == Mode::Window { "Click a window  -  Esc to cancel" } else { "Drag to select a region  -  Esc to cancel" };
+            painter.text(pos2(screen.center().x, screen.min.y + 24.0), Align2::CENTER_TOP, hint, FontId::proportional(16.0), Color32::WHITE);
+            return Outcome::Continue;
+        }
+        let Some(sel) = self.sel else { return Outcome::Continue };
+        let sel_pt = rect_pt(sel);
+
+        // blur preview texture (quarter-res, built lazily on first use)
+        let need_blur = self.doc.shapes.iter().any(|s| matches!(s.kind, ShapeKind::Blur { .. }))
+            || (self.tool == Tool::Blur);
+        if need_blur && self.blur_tex.is_none() {
+            self.blur_tex = Some(make_blur_texture(ctx, &self.shot.image));
+        }
+
+        let clip = painter.with_clip_rect(sel_pt);
+        let col = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+        let uv = |r: Rect| Rect::from_min_max(pos2(r.min.x / iw as f32, r.min.y / ih as f32), pos2(r.max.x / iw as f32, r.max.y / ih as f32));
+        for s in &self.doc.shapes {
+            self.paint_shape(&clip, s.id, &s.kind, s.color, s.size, k, &to_pt, &uv, &col);
+        }
+        // draft
+        if let (Drag::Draw(start), Some(p)) = (self.drag, p) {
+            let (a, b) = (to_pos(start), to_pos(p));
+            let kind = match self.tool {
+                Tool::Line => Some(ShapeKind::Line { a, b, arrow: self.arrow }),
+                Tool::Rect => Some(ShapeKind::Rect { a, b }),
+                Tool::Blur => Some(ShapeKind::Blur { a, b }),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self.paint_shape(&clip, 0, &kind, self.color, self.size, k, &to_pt, &uv, &col);
+            }
+        }
+        // selected shape handles
+        if let Some(sh) = self.selected.and_then(|id| self.doc.shapes.iter().find(|s| s.id == id)) {
+            let (lo, hi) = sh.bounds();
+            painter.rect_stroke(
+                Rect::from_min_max(to_pt(to_pos2(lo)), to_pt(to_pos2(hi))).expand(3.0),
+                0.0,
+                Stroke::new(1.0, Color32::from_rgb(80, 160, 255)),
+                StrokeKind::Outside,
+            );
+            for (_, hp) in sh.handles() {
+                let c = to_pt(to_pos2(hp));
+                painter.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), 1.0, Color32::WHITE);
+                painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(8.0)), 1.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+            }
+        }
+        // selection handles
+        for h in SEL_HANDLES {
+            let c = to_pt(sel_handle_pos(sel, h));
+            painter.circle_filled(c, 4.0, Color32::WHITE);
+            painter.circle_stroke(c, 4.0, Stroke::new(1.0, Color32::BLACK));
+        }
+
+        // ---- note editor + toolbar
+        self.note_ui(ctx, k, &to_pt);
+        let done = self.toolbar(ctx, sel_pt, screen);
+        if done == Some(true) {
+            return self.finish(cfg);
+        }
+        if done == Some(false) {
+            return Outcome::Cancel;
+        }
+        Outcome::Continue
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_shape(
+        &self,
+        p: &egui::Painter,
+        _id: u64,
+        kind: &ShapeKind,
+        color: [u8; 4],
+        size: f32,
+        k: f32,
+        to_pt: &dyn Fn(Pos2) -> Pos2,
+        uv: &dyn Fn(Rect) -> Rect,
+        col: &dyn Fn([u8; 4]) -> Color32,
+    ) {
+        let stroke = Stroke::new((size / k).max(1.0), col(color));
+        match kind {
+            ShapeKind::Line { a, b, arrow } => {
+                let (a, b) = (to_pt(to_pos2(*a)), to_pt(to_pos2(*b)));
+                p.line_segment([a, b], stroke);
+                if *arrow {
+                    let ang = (a.y - b.y).atan2(a.x - b.x);
+                    let len = (size * 5.0).max(14.0) / k;
+                    for off in [0.45_f32, -0.45] {
+                        let t = pos2(b.x + len * (ang + off).cos(), b.y + len * (ang + off).sin());
+                        p.line_segment([b, t], stroke);
+                    }
+                }
+            }
+            ShapeKind::Rect { a, b } => {
+                let r = Rect::from_two_pos(to_pt(to_pos2(*a)), to_pt(to_pos2(*b)));
+                p.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
+            }
+            ShapeKind::Blur { a, b } => {
+                let px = Rect::from_two_pos(to_pos2(*a), to_pos2(*b));
+                let r = Rect::from_min_max(to_pt(px.min), to_pt(px.max));
+                match &self.blur_tex {
+                    Some(t) => p.image(t.id(), r, uv(px), Color32::WHITE),
+                    None => p.rect_filled(r, 0.0, Color32::from_gray(128)),
+                };
+            }
+            ShapeKind::Note { pos: at, text } => {
+                let px = annotate::note_px(size);
+                let at = to_pt(to_pos2(*at));
+                let font = FontId::proportional(px / k);
+                if self.note_bg {
+                    let w = text.chars().count().max(1) as f32 * px * 0.55 / k;
+                    let bg = Rect::from_min_size(at, vec2(w, px * 1.2 / k));
+                    let lum = color[0] as u32 * 3 + color[1] as u32 * 6 + color[2] as u32;
+                    p.rect_filled(bg, 0.0, if lum > 1275 { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(200) });
+                }
+                p.text(at, Align2::LEFT_TOP, text, font, col(color));
+            }
+        }
+    }
+
+    fn begin_drag(&mut self, p: Pos2, sel: Rect) -> Drag {
+        // 1. selected shape's own handles (select tool)
+        if self.tool == Tool::Select {
+            if let Some(sh) = self.selected.and_then(|id| self.doc.shapes.iter().find(|s| s.id == id)) {
+                if let Some(h) = sh.handle_at(to_pos(p)) {
+                    let id = sh.id;
+                    self.doc.checkpoint();
+                    return Drag::ResizeShape(id, h);
+                }
+            }
+        }
+        // 2. selection handles
+        for h in SEL_HANDLES {
+            if sel_handle_pos(sel, h).distance(p) <= annotate::HANDLE_R {
+                return Drag::ResizeSel(h.0, h.1);
+            }
+        }
+        // 3. tools
+        match self.tool {
+            Tool::Select => {
+                self.selected = self.doc.hit(to_pos(p));
+                match self.selected {
+                    Some(id) => {
+                        self.doc.checkpoint();
+                        Drag::Move(id, p)
+                    }
+                    None => Drag::None,
+                }
+            }
+            Tool::Note => {
+                if sel.contains(p) {
+                    self.note = Some(NoteEdit { at: p, text: String::new(), fresh: true });
+                }
+                Drag::None
+            }
+            Tool::Line | Tool::Rect | Tool::Blur => {
+                if sel.contains(p) {
+                    Drag::Draw(p)
+                } else {
+                    Drag::None
+                }
+            }
+        }
+    }
+
+    fn update_drag(&mut self, p: Pos2, bounds: Rect) {
+        match self.drag {
+            Drag::ResizeSel(hx, hy) => {
+                if let Some(sel) = self.sel {
+                    let (mut x0, mut y0, mut x1, mut y1) = (sel.min.x, sel.min.y, sel.max.x, sel.max.y);
+                    match hx {
+                        -1 => x0 = p.x,
+                        1 => x1 = p.x,
+                        _ => {}
+                    }
+                    match hy {
+                        -1 => y0 = p.y,
+                        1 => y1 = p.y,
+                        _ => {}
+                    }
+                    let r = Rect::from_two_pos(pos2(x0, y0), pos2(x1, y1)).intersect(bounds);
+                    if r.width() >= 4.0 && r.height() >= 4.0 {
+                        self.sel = Some(r);
+                    }
+                }
+            }
+            Drag::Move(id, last) => {
+                if let Some(s) = self.doc.get_mut(id) {
+                    s.translate(p.x - last.x, p.y - last.y);
+                }
+                self.drag = Drag::Move(id, p);
+            }
+            Drag::ResizeShape(id, h) => {
+                if let Some(s) = self.doc.get_mut(id) {
+                    s.resize(h, to_pos(p));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end_drag(&mut self, p: Pos2) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Draw(start) => {
+                let (a, b) = (to_pos(start), to_pos(p));
+                let (kind, name) = match self.tool {
+                    Tool::Line => (ShapeKind::Line { a, b, arrow: self.arrow }, "line"),
+                    Tool::Rect => (ShapeKind::Rect { a, b }, "rect"),
+                    Tool::Blur => (ShapeKind::Blur { a, b }, "blur"),
+                    _ => return,
+                };
+                if self.doc.add(kind, self.color, self.size).is_some() {
+                    *self.stats.drawn.entry(name).or_default() += 1;
+                }
+            }
+            Drag::Move(..) => {
+                self.doc.prune_empty();
+                self.stats.moved += 1;
+            }
+            Drag::ResizeShape(..) => {
+                self.doc.prune_empty();
+                self.stats.resized += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn note_ui(&mut self, ctx: &egui::Context, k: f32, to_pt: &dyn Fn(Pos2) -> Pos2) {
+        let Some(n) = self.note.as_mut() else { return };
+        let at = to_pt(n.at);
+        let font = FontId::proportional(annotate::note_px(self.size) / k);
+        let color = Color32::from_rgba_unmultiplied(self.color[0], self.color[1], self.color[2], 255);
+        let mut commit = false;
+        let mut cancel = false;
+        egui::Area::new(egui::Id::new("note_edit")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut n.text)
+                    .font(font)
+                    .text_color(color)
+                    .desired_width(240.0)
+                    .hint_text("type, Enter to place"),
+            );
+            if n.fresh {
+                r.request_focus();
+                n.fresh = false;
+            }
+            if r.lost_focus() {
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    cancel = true;
+                } else {
+                    commit = true;
+                }
+            }
+        });
+        if cancel {
+            self.note = None;
+        } else if commit {
+            self.commit_note();
+        }
+    }
+
+    /// Returns Some(true) for Done, Some(false) for Cancel.
+    fn toolbar(&mut self, ctx: &egui::Context, sel_pt: Rect, screen: Rect) -> Option<bool> {
+        let mut result = None;
+        let below = sel_pt.max.y + 8.0 + 40.0 <= screen.max.y;
+        let y = if below { sel_pt.max.y + 8.0 } else { (sel_pt.min.y - 48.0).max(screen.min.y + 4.0) };
+        let x = sel_pt.min.x.clamp(screen.min.x + 4.0, (screen.max.x - 560.0).max(screen.min.x + 4.0));
+        egui::Area::new(egui::Id::new("toolbar")).fixed_pos(pos2(x, y)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut tool = self.tool;
+                    for (t, label) in [
+                        (Tool::Line, "Line"),
+                        (Tool::Rect, "Rect"),
+                        (Tool::Note, "Note"),
+                        (Tool::Blur, "Blur"),
+                        (Tool::Select, "Select"),
+                    ] {
+                        ui.selectable_value(&mut tool, t, label);
+                    }
+                    self.set_tool(tool);
+                    ui.separator();
+                    for c in self.palette.clone() {
+                        let fill = Color32::from_rgb(c[0], c[1], c[2]);
+                        let active = self.color[..3] == c[..3];
+                        let b = egui::Button::new("")
+                            .fill(fill)
+                            .min_size(vec2(18.0, 18.0))
+                            .stroke(Stroke::new(if active { 2.0 } else { 1.0 }, if active { Color32::WHITE } else { Color32::DARK_GRAY }));
+                        if ui.add(b).clicked() {
+                            self.color = c;
+                            self.restyle_selected();
+                        }
+                    }
+                    ui.separator();
+                    let r = ui.add(egui::DragValue::new(&mut self.size).range(1.0..=40.0).speed(0.2).prefix("size "));
+                    if r.changed() {
+                        self.restyle_selected();
+                    }
+                    ui.checkbox(&mut self.arrow, "Arrow");
+                    ui.separator();
+                    if ui.button("Cancel").clicked() {
+                        result = Some(false);
+                    }
+                    if ui.button("Done").clicked() {
+                        result = Some(true);
+                    }
+                });
+            });
+        });
+        result
+    }
+
+    /// Apply the toolbar's colour/size to the selected shape, undoably.
+    fn restyle_selected(&mut self) {
+        if let Some(id) = self.selected {
+            self.doc.checkpoint();
+            if let Some(s) = self.doc.get_mut(id) {
+                s.color = self.color;
+                s.size = self.size;
+            }
+        }
+    }
+}
+
+/// Quarter-resolution blurred copy of the screen, used only for the on-screen blur preview.
+fn make_blur_texture(ctx: &egui::Context, img: &image::RgbaImage) -> TextureHandle {
+    let (w, h) = img.dimensions();
+    let small = image::imageops::resize(img, (w / 4).max(1), (h / 4).max(1), image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::blur(&small, 2.0);
+    ctx.load_texture(
+        "blur",
+        egui::ColorImage::from_rgba_unmultiplied([blurred.width() as usize, blurred.height() as usize], blurred.as_raw()),
+        TextureOptions::LINEAR,
+    )
+}
