@@ -167,16 +167,25 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let t = tx.clone();
         global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e: global_hotkey::GlobalHotKeyEvent| {
-            if e.state == global_hotkey::HotKeyState::Pressed {
+            // The settings window is recording a key combo; it may be one that is registered here.
+            if e.state == global_hotkey::HotKeyState::Pressed && !crate::platform::hotkey_capture_active() {
                 let _ = t.send(Cmd::Hotkey(e.id));
                 ctx.request_repaint();
             }
         }));
         let ctx = cc.egui_ctx.clone();
         let t = tx.clone();
-        tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e: tray_icon::menu::MenuEvent| {
-            let _ = t.send(Cmd::Quit);
-            ctx.request_repaint();
+        tray_icon::menu::MenuEvent::set_event_handler(Some(move |e: tray_icon::menu::MenuEvent| {
+            if e.id.0 == "settings" {
+                // Separate process: the settings window cannot disturb capture.
+                match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn()) {
+                    Ok(_) => {}
+                    Err(err) => log::error!("cannot open settings: {err}"),
+                }
+            } else {
+                let _ = t.send(Cmd::Quit);
+                ctx.request_repaint();
+            }
         }));
         let tray = crate::tray::build()?;
 

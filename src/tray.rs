@@ -1,10 +1,12 @@
 use tray_icon::menu::{Menu, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// Tray icon with a single Quit item. Menu clicks arrive via `tray_icon::menu::MenuEvent`.
+/// Tray icon with Settings and Quit items. Menu clicks arrive via `tray_icon::menu::MenuEvent`, by id.
 pub fn build() -> Result<TrayIcon, String> {
     let menu = Menu::new();
-    menu.append(&MenuItem::new("Quit", true, None)).map_err(|e| e.to_string())?;
+    let settings = MenuItem::with_id("settings", "Settings…", true, None);
+    let quit = MenuItem::with_id("quit", "Quit", true, None);
+    menu.append_items(&[&settings, &quit]).map_err(|e| e.to_string())?;
     TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("clippy")

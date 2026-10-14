@@ -26,6 +26,27 @@ fn main() -> eframe::Result {
     }
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
 
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--settings") {
+        if !platform::acquire_named(r"Local\clippy-settings") {
+            return Ok(()); // already open
+        }
+        let path = args
+            .iter()
+            .position(|a| a == "--config")
+            .and_then(|i| args.get(i + 1))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| dir.join("config.toml"));
+        let result = settings::run(path);
+        if let Err(e) = &result {
+            log::error!("settings window failed: {e}");
+            platform::error_box(&format!("clippy settings could not open:
+
+{e}"));
+        }
+        return result;
+    }
+
     if !platform::first_instance() {
         log::info!("second instance refused");
         platform::info_box("clippy is already running. Look for its icon in the system tray.");
