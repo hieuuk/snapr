@@ -61,6 +61,8 @@ pub struct Shot {
     pub scale_factor: f32,
     /// Visible top-level windows, topmost first, in image-local pixels, clipped to the image.
     pub windows: Vec<Rect>,
+    /// HWND of each entry in `windows`.
+    pub window_ids: Vec<isize>,
 }
 
 /// Call once at startup so every coordinate we see is a physical pixel.
@@ -89,6 +91,7 @@ pub fn grab() -> Result<Shot, String> {
     let scale_factor = mon.scale_factor().unwrap_or(1.0);
 
     let mut windows = Vec::new();
+    let mut window_ids = Vec::new();
     if let Ok(all) = xcap::Window::all() {
         for w in all {
             if w.is_minimized().unwrap_or(true) {
@@ -98,10 +101,11 @@ pub fn grab() -> Result<Shot, String> {
             let local = Rect { x: x - origin.0, y: y - origin.1, w: ww, h: wh };
             if let Some(r) = local.clip(image.width(), image.height()) {
                 windows.push(r);
+                window_ids.push(w.id().unwrap_or(0) as isize);
             }
         }
     }
-    Ok(Shot { image, origin, scale_factor, windows })
+    Ok(Shot { image, origin, scale_factor, windows, window_ids })
 }
 
 #[cfg(test)]

@@ -106,6 +106,9 @@ struct Session {
     phase: Phase,
     sel: Option<Rect>,
     hover_window: Option<Rect>,
+    /// Per-window control rects (index = `shot.windows`), filled by a worker thread.
+    controls: Vec<Vec<capture::Rect>>,
+    controls_rx: Option<mpsc::Receiver<(usize, Vec<capture::Rect>)>>,
     doc: Doc,
     tool: Tool,
     color: [u8; 4],
@@ -217,6 +220,8 @@ impl App {
             phase,
             sel,
             hover_window: None,
+            controls: vec![Vec::new(); shot.windows.len()],
+            controls_rx: (mode == Mode::Region && cfg.snap_windows && cfg.detect_controls).then(|| spawn_controls(ctx, &shot)),
             doc: Doc::default(),
             tool: Tool::from_name(&cfg.annotate.default_tool),
             color: parse_color(&cfg.annotate.default_color),
@@ -260,6 +265,26 @@ fn hide_native(frame: &eframe::Frame) {
     if let Some(hwnd) = hwnd_of(frame) {
         unsafe { ShowWindow(hwnd, SW_HIDE) };
     }
+}
+
+/// Walk the topmost windows' UI Automation trees off-thread; repaint as each one lands.
+fn spawn_controls(ctx: &egui::Context, shot: &Shot) -> mpsc::Receiver<(usize, Vec<capture::Rect>)> {
+    const TOP_WINDOWS: usize = 12;
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    let jobs: Vec<(usize, isize, capture::Rect)> =
+        shot.windows.iter().zip(&shot.window_ids).enumerate().take(TOP_WINDOWS).map(|(i, (w, id))| (i, *id, *w)).collect();
+    let (origin, size) = (shot.origin, shot.image.dimensions());
+    std::thread::spawn(move || {
+        for (i, id, w) in jobs {
+            let rects = crate::controls::collect(id, origin, size, w);
+            if tx.send((i, rects)).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+    rx
 }
 
 /// Cover exactly the monitor (physical pixels), topmost, and take focus.
@@ -411,11 +436,25 @@ impl Session {
 
     /// Topmost captured window under `p` (image pixels).
     fn window_at(&self, p: Pos2) -> Option<Rect> {
-        self.shot
-            .windows
-            .iter()
-            .find(|w| w.contains(p.x, p.y))
-            .map(|w| Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32)))
+        self.window_index_at(p).map(|i| self.window_rect(i))
+    }
+
+    fn window_index_at(&self, p: Pos2) -> Option<usize> {
+        self.shot.windows.iter().position(|w| w.contains(p.x, p.y))
+    }
+
+    fn window_rect(&self, i: usize) -> Rect {
+        let w = &self.shot.windows[i];
+        Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32))
+    }
+
+    /// Smallest known control under `p`, else its window.
+    fn control_or_window_at(&self, p: Pos2) -> Option<Rect> {
+        let i = self.window_index_at(p)?;
+        match crate::controls::smallest_containing(&self.controls[i], p.x, p.y) {
+            Some(c) => Some(Rect::from_min_size(pos2(c.x as f32, c.y as f32), vec2(c.w as f32, c.h as f32))),
+            None => Some(self.window_rect(i)),
+        }
     }
 
     fn frame(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, cfg: &Config) -> Outcome {
@@ -469,6 +508,12 @@ impl Session {
             }
         }
 
+        if let Some(rx) = &self.controls_rx {
+            while let Ok((i, rects)) = rx.try_recv() {
+                self.controls[i] = rects;
+            }
+        }
+
         // ---- pointer
         let (pressed, down, released, latest) = ctx.input(|i| {
             (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos())
@@ -489,7 +534,7 @@ impl Session {
                 // Region click-to-pick: hover shows the window under the cursor. Frozen while a
                 // drag is live so a click (press+release, no real drag) still has its target.
                 if matches!(self.drag, Drag::None) {
-                    self.hover_window = cfg.snap_windows.then(|| self.window_at(p)).flatten();
+                    self.hover_window = cfg.snap_windows.then(|| self.control_or_window_at(p)).flatten();
                 }
                 if pressed {
                     self.drag = Drag::Selecting(p);

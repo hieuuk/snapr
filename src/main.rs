@@ -3,6 +3,7 @@
 mod annotate;
 mod capture;
 mod config;
+mod controls;
 mod hotkeys;
 mod output;
 mod overlay;

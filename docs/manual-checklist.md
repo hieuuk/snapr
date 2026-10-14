@@ -6,7 +6,7 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 
 ## Capture modes
 - [ ] Region: drag selects; selection handles (corners and edge midpoints) resize it; Enter saves a PNG of exactly the selection size.
-- [ ] Region: hovering highlights the window under the cursor; a plain click (no drag) picks it; a real drag still draws a free region; `snap_windows = false` turns the hover/click off.
+- [ ] Region: hovering highlights the window under the cursor; a plain click (no drag) picks it; a real drag still draws a free region; `snap_windows = false` turns the hover/click off. With `detect_controls = true` (default) hovering inside a window narrows to the control under the cursor (button, panel, list row) once its UI Automation walk finishes; `false` falls back to whole windows.
 - [ ] Fullscreen: overlay opens straight in edit; Enter saves a full-monitor PNG.
 - [ ] Window: hover highlights the window under the cursor; click selects it; Enter saves.
 - [ ] Esc cancels from every state; nothing is saved or copied.

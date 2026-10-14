@@ -15,6 +15,8 @@ pub struct Config {
     pub filename_format: String,
     /// Region mode: hovering highlights a window and a plain click picks it.
     pub snap_windows: bool,
+    /// With `snap_windows`: also pick controls inside a window (buttons, panels, list rows).
+    pub detect_controls: bool,
     pub hotkeys: Hotkeys,
     /// Extra hotkeys on top of `[hotkeys]`, each with its own mode and output.
     pub bindings: Vec<Binding>,
@@ -101,6 +103,7 @@ impl Default for Config {
             save_dir,
             filename_format: "clippy_%Y-%m-%d_%H-%M-%S".into(),
             snap_windows: true,
+            detect_controls: true,
             hotkeys: Hotkeys::default(),
             bindings: Vec::new(),
             annotate: AnnotateCfg::default(),
