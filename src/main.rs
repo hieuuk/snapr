@@ -7,6 +7,7 @@ mod controls;
 mod hotkeys;
 mod output;
 mod overlay;
+mod platform;
 mod telemetry;
 mod tray;
 
@@ -24,8 +25,14 @@ fn main() -> eframe::Result {
     }
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
 
+    if !platform::first_instance() {
+        log::info!("second instance refused");
+        platform::info_box("clippy is already running. Look for its icon in the system tray.");
+        return Ok(());
+    }
+
     let path = dir.join("config.toml");
-    let cfg = config::load_or_create(&path);
+    let (cfg, cfg_err) = config::load_or_create(&path);
     telemetry::init(dir, cfg.telemetry.enabled, cfg.telemetry.max_file_mb);
     let shared = Arc::new(ArcSwap::from_pointee(cfg));
 
@@ -38,9 +45,15 @@ fn main() -> eframe::Result {
             .with_always_on_top(),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "clippy",
         options,
-        Box::new(move |cc| overlay::App::new(cc, shared, path).map(|a| Box::new(a) as Box<dyn eframe::App>).map_err(Into::into)),
-    )
+        Box::new(move |cc| overlay::App::new(cc, shared, path, cfg_err).map(|a| Box::new(a) as Box<dyn eframe::App>).map_err(Into::into)),
+    );
+    if let Err(e) = &result {
+        // Release builds have no console, so without this a failed start looks like nothing happened.
+        log::error!("startup failed: {e}");
+        platform::error_box(&format!("clippy could not start:\n\n{e}\n\nDetails are in clippy.log next to config.toml."));
+    }
+    result
 }

@@ -34,5 +34,13 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 
 - [ ] Add a `[[bindings]]` entry with its own `save_dir`: that key saves there, `clipboard = false` skips the clipboard.
 
+## Reliability
+- [ ] Launch a second copy: message box says it is already running; first copy unaffected.
+- [ ] Break the config (invalid TOML): tray tooltip becomes `clippy - config error: ...`, old settings still work; fixing the file restores the tooltip.
+- [ ] Tray > Quit while a save is running: the PNG is complete and the process exits.
+- [ ] `filename_format = "%H:%M"` still saves (colons become `_`).
+- [ ] Alt-tab away mid-drag (selection and annotation): the drag ends, no stuck rectangle.
+- [ ] Ctrl+Z / Ctrl+Y / Delete during a live drag do nothing until you release.
+
 ## Tray
 - [ ] Tray icon shows; Quit exits the process.

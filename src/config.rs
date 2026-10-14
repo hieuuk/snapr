@@ -192,8 +192,9 @@ note_background = false\n\
 enabled = false\n\
 max_file_mb = 10\n";
 
-/// Read config at `path`, creating it with defaults if missing. Bad file -> defaults.
-pub fn load_or_create(path: &Path) -> Config {
+/// Read config at `path`, creating it with defaults if missing. A bad file gives defaults plus
+/// the error text, so the caller can surface it.
+pub fn load_or_create(path: &Path) -> (Config, Option<String>) {
     if !path.exists() {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -203,16 +204,21 @@ pub fn load_or_create(path: &Path) -> Config {
         }
     }
     match std::fs::read_to_string(path).map(|t| Config::parse(&t)) {
-        Ok(Ok(c)) => c,
+        Ok(Ok(c)) => (c, None),
         Ok(Err(e)) => {
             log::error!("config parse error, using defaults: {e}");
-            Config::default()
+            (Config::default(), Some(first_line(&e.to_string())))
         }
         Err(e) => {
             log::error!("config read error, using defaults: {e}");
-            Config::default()
+            (Config::default(), Some(e.to_string()))
         }
     }
+}
+
+/// Tooltips are one short line.
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or("").to_string()
 }
 
 /// Swap in the new config if `text` parses; otherwise keep the old one.
@@ -223,11 +229,12 @@ pub fn apply_reload(text: &str, shared: &Shared) -> Result<(), String> {
 }
 
 /// Watch `path` (via its parent dir, so editor temp+rename saves are seen).
-/// Events are debounced 200 ms; `on_change` runs after each successful reload.
+/// Events are debounced 200 ms; `on_change` runs after every reload attempt with `None` on
+/// success or the error text on failure (the old config stays active).
 pub fn watch(
     path: PathBuf,
     shared: Shared,
-    on_change: impl Fn() + Send + 'static,
+    on_change: impl Fn(Option<String>) + Send + 'static,
 ) -> notify::Result<RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<()>();
     let name = path.file_name().map(|n| n.to_owned());
@@ -245,11 +252,17 @@ pub fn watch(
                 Ok(text) => match apply_reload(&text, &shared) {
                     Ok(()) => {
                         log::info!("config reloaded");
-                        on_change();
+                        on_change(None);
                     }
-                    Err(e) => log::error!("config reload failed, keeping old config: {e}"),
+                    Err(e) => {
+                        log::error!("config reload failed, keeping old config: {e}");
+                        on_change(Some(first_line(&e)));
+                    }
                 },
-                Err(e) => log::error!("config read failed during reload: {e}"),
+                Err(e) => {
+                    log::error!("config read failed during reload: {e}");
+                    on_change(Some(e.to_string()));
+                }
             }
         }
     });
@@ -306,14 +319,44 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         let shared: Shared = Arc::new(ArcSwap::from_pointee(Config::default()));
         let (tx, rx) = mpsc::channel();
-        let _w = watch(path.clone(), shared.clone(), move || {
-            let _ = tx.send(());
+        let _w = watch(path.clone(), shared.clone(), move |err| {
+            let _ = tx.send(err);
         })
         .unwrap();
         let tmp = dir.path().join("config.toml.tmp");
         std::fs::write(&tmp, "[telemetry]\nenabled = true\n").unwrap();
         std::fs::rename(&tmp, &path).unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).expect("reload event");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("reload event"), None);
         assert!(shared.load().telemetry.enabled);
+    }
+
+    #[test]
+    fn watcher_reports_bad_file_and_keeps_old_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[telemetry]
+enabled = true
+").unwrap();
+        let shared: Shared = Arc::new(ArcSwap::from_pointee(Config::parse("[telemetry]
+enabled = true").unwrap()));
+        let (tx, rx) = mpsc::channel();
+        let _w = watch(path.clone(), shared.clone(), move |err| {
+            let _ = tx.send(err);
+        })
+        .unwrap();
+        std::fs::write(&path, "this is = = not toml").unwrap();
+        let err = rx.recv_timeout(Duration::from_secs(5)).expect("reload event");
+        assert!(err.is_some_and(|e| !e.contains(char::from(10))));
+        assert!(shared.load().telemetry.enabled, "old config kept");
+    }
+
+    #[test]
+    fn load_reports_parse_error_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "garbage = = =").unwrap();
+        let (c, err) = load_or_create(&path);
+        assert_eq!(c, Config::default());
+        assert!(err.is_some());
     }
 }

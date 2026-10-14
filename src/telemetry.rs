@@ -10,7 +10,6 @@ use std::sync::{OnceLock, mpsc};
 
 enum Msg {
     Line(String),
-    #[allow(dead_code)] // only sent by `flush`, which tests use
     Flush(mpsc::Sender<()>),
 }
 
@@ -36,6 +35,13 @@ pub fn init(dir: PathBuf, enabled: bool, max_mb: u64) {
 pub fn event(name: &str, fields: Value) {
     if let Some(t) = GLOBAL.get() {
         t.event(name, fields);
+    }
+}
+
+/// Block until queued events are written (used on quit).
+pub fn flush() {
+    if let Some(t) = GLOBAL.get() {
+        t.flush();
     }
 }
 
@@ -82,7 +88,6 @@ impl Telemetry {
     }
 
     /// Block until everything queued so far is on disk.
-    #[allow(dead_code)]
     pub fn flush(&self) {
         let (ack_tx, ack_rx) = mpsc::channel();
         if self.tx.send(Msg::Flush(ack_tx)).is_ok() {

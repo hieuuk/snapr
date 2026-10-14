@@ -30,4 +30,6 @@ One long-lived process. `main.rs` sets DPI awareness, loads config, starts telem
 ## Gotchas
 
 - Default hotkeys are Ctrl+Shift+1/2/3; another app may already own a key. Registration failures are logged and skipped, not fatal.
+- `platform.rs`: single-instance mutex and message boxes (release builds have no console, so startup failures must be shown there). Quit waits up to 3 s for in-flight saves (`PENDING_OUTPUT`), then closes the viewport; do not use `process::exit`.
+- Config errors show in the tray tooltip (`App::set_config_error`); the tray accessibility name does not mirror it, so verify via `clippy.log`.
 - Dependencies are recent (eframe 0.36: `App::ui`/`logic`, not `update`); check the source in `~/.cargo/registry` rather than older docs.

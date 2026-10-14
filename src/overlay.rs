@@ -13,15 +13,20 @@ use eframe::egui::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
+/// Output threads still running; Quit waits for these so a PNG is never cut short.
+static PENDING_OUTPUT: AtomicUsize = AtomicUsize::new(0);
+
 pub enum Cmd {
     Hotkey(u32),
-    ConfigChanged,
+    /// A reload attempt finished: `None` = applied, `Some(msg)` = bad file, old config kept.
+    ConfigReloaded(Option<String>),
     Quit,
 }
 
@@ -143,12 +148,18 @@ pub struct App {
     state: State,
     /// eframe can show the window after its first paint despite `with_visible(false)`.
     hid_frames: u8,
-    _tray: tray_icon::TrayIcon,
-    _watcher: notify::RecommendedWatcher,
+    tray: tray_icon::TrayIcon,
+    /// None if the watcher could not start: the app then runs without hot reload.
+    _watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Shared, cfg_path: std::path::PathBuf) -> Result<Self, String> {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        cfg: Shared,
+        cfg_path: std::path::PathBuf,
+        cfg_err: Option<String>,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let mut hotkeys = Hotkeys::new()?;
         hotkeys.apply(&cfg.load());
@@ -170,21 +181,53 @@ impl App {
         let tray = crate::tray::build()?;
 
         let ctx = cc.egui_ctx.clone();
-        let watcher = config::watch(cfg_path, cfg.clone(), move || {
-            let _ = tx.send(Cmd::ConfigChanged);
+        let watcher = config::watch(cfg_path, cfg.clone(), move |err| {
+            let _ = tx.send(Cmd::ConfigReloaded(err));
             ctx.request_repaint();
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| log::error!("config watcher failed, hot reload off: {e}"))
+        .ok();
 
         telemetry::event("app_start", json!({ "version": env!("CARGO_PKG_VERSION") }));
-        Ok(Self { rx, cfg, hotkeys, state: State::Idle, hid_frames: 0, _tray: tray, _watcher: watcher })
+        let app = Self { rx, cfg, hotkeys, state: State::Idle, hid_frames: 0, tray, _watcher: watcher };
+        app.set_config_error(cfg_err.as_deref());
+        Ok(app)
     }
 
-    fn on_config_changed(&mut self) {
+    fn on_config_reloaded(&mut self, err: Option<String>) {
+        self.set_config_error(err.as_deref());
+        if err.is_some() {
+            return;
+        }
         let c = self.cfg.load();
         self.hotkeys.apply(&c);
         telemetry::set_enabled(c.telemetry.enabled, c.telemetry.max_file_mb);
         telemetry::event("config_reload", json!({}));
+    }
+
+    /// Tray tooltip doubles as the error display: there is no settings window to show it in.
+    fn set_config_error(&self, err: Option<&str>) {
+        let tip = match err {
+            // Win32 tooltips hold 127 chars.
+            Some(e) => format!("clippy - config error: {e}").chars().take(120).collect(),
+            None => "clippy".to_string(),
+        };
+        if let Err(e) = self.tray.set_tooltip(Some(&tip)) {
+            log::warn!("tray tooltip not updated: {e}");
+        } else {
+            log::info!("tray tooltip: {tip}");
+        }
+    }
+
+    /// Let in-flight saves finish, flush telemetry, then close the (hidden) window.
+    fn quit(&mut self, ctx: &egui::Context) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while PENDING_OUTPUT.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        telemetry::event("app_quit", json!({}));
+        telemetry::flush();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn start(&mut self, ctx: &egui::Context, frame: &eframe::Frame, mode: Mode, target: Target) {
@@ -199,6 +242,12 @@ impl App {
         };
         let grab_ms = t0.elapsed().as_millis();
         let (w, h) = shot.image.dimensions();
+        let max_side = ctx.input(|i| i.max_texture_side) as u32;
+        if w > max_side || h > max_side {
+            log::error!("monitor {w}x{h} exceeds GPU texture limit {max_side}; capture skipped");
+            telemetry::event("capture_failed", json!({ "mode": mode.name(), "reason": "texture_limit" }));
+            return;
+        }
         let tex = ctx.load_texture(
             "shot",
             egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], shot.image.as_raw()),
@@ -319,8 +368,8 @@ impl eframe::App for App {
         }
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
-                Cmd::Quit => std::process::exit(0),
-                Cmd::ConfigChanged => self.on_config_changed(),
+                Cmd::Quit => self.quit(ctx),
+                Cmd::ConfigReloaded(err) => self.on_config_reloaded(err),
                 Cmd::Hotkey(id) => {
                     // A second press while the overlay is open is ignored.
                     if matches!(self.state, State::Idle)
@@ -347,6 +396,7 @@ impl eframe::App for App {
                 let mut report = s.report("finished");
                 let target = s.target.clone();
                 // Encode + write + clipboard off the UI thread so the next hotkey is never blocked.
+                PENDING_OUTPUT.fetch_add(1, Ordering::SeqCst);
                 std::thread::spawn(move || {
                     let e = output::emit(&img, &cfg, &target);
                     if let Some(obj) = report.as_object_mut() {
@@ -361,6 +411,7 @@ impl eframe::App for App {
                         );
                     }
                     telemetry::event("capture", report);
+                    PENDING_OUTPUT.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         }
@@ -503,15 +554,18 @@ impl Session {
                         self.set_tool(t);
                     }
                 }
-                if undo && self.doc.undo() {
+                // History edits mid-drag would desync the live drag from the document.
+                let idle = matches!(self.drag, Drag::None);
+                if undo && idle && self.doc.undo() {
                     self.stats.undo += 1;
                     self.selected = None;
                 }
-                if redo && self.doc.redo() {
+                if redo && idle && self.doc.redo() {
                     self.stats.redo += 1;
                     self.selected = None;
                 }
                 if del
+                    && idle
                     && let Some(id) = self.selected.take() {
                         self.doc.remove(id);
                         self.stats.deleted += 1;
@@ -549,6 +603,10 @@ impl Session {
                 }
                 if pressed {
                     self.drag = Drag::Selecting(p);
+                } else if !down && !released && matches!(self.drag, Drag::Selecting(_)) {
+                    // Lost mouse-up while picking: abandon the half-made selection.
+                    self.drag = Drag::None;
+                    self.sel = None;
                 }
                 if let Drag::Selecting(start) = self.drag {
                     self.sel = Some(Rect::from_two_pos(start, p));
@@ -578,7 +636,8 @@ impl Session {
             if down {
                 self.update_drag(p, img_rect);
             }
-            if released {
+            if released || (!down && !matches!(self.drag, Drag::None)) {
+                // Second case: the mouse-up was lost (focus stolen mid-drag); end the drag anyway.
                 self.end_drag(p);
             }
             if self.tool != Tool::Select && sel.contains(p) {
