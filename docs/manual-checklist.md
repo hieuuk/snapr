@@ -44,3 +44,13 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 
 ## Tray
 - [ ] Tray icon shows; Quit exits the process.
+
+## Settings window
+- [ ] Tray > Settings... opens it; clicking again while open does not open a second one.
+- [ ] Capture a key combo with Ctrl+Shift+4 while the main app has it registered: no screenshot fires, the box shows the combo.
+- [ ] Capture Shift+PrintScreen and an F-key alone: both accepted; capture plain `A`: rejected on Save.
+- [ ] Browse... picks a folder; Save; next capture lands there without restarting.
+- [ ] Add hotkey, set mode/folder/Save-only, Save: key works; Remove it, Save: key stops.
+- [ ] Hand-add a `# comment` and an unknown key to config.toml, Save from the window: both still there.
+- [ ] Start with Windows ticked: shows under Task Manager > Startup apps; unticked: gone.
+- [ ] Break config.toml, open Settings: warning shown; Save: config.toml.bad holds the broken text.

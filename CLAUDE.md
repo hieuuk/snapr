@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Clippy is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, settings UI, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
+Clippy is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
 
 ## Commands
 
@@ -24,6 +24,7 @@ One long-lived process. `main.rs` sets DPI awareness, loads config, starts telem
 - **Output** (`output::emit`) runs on a background thread after the overlay hides; clipboard and PNG save are independent (one failing doesn't stop the other).
 - **Click-to-pick (region mode).** `snap_windows` highlights the window under the cursor; a click without a real drag picks it. `detect_controls` adds `controls.rs`: a worker thread walks the top 12 windows' UI Automation trees (capped: 1500 elements, depth 12, 500 ms) and hover picks the smallest control rect. Needed because the overlay is topmost, so live `ElementFromPoint` would only hit clippy.
 - **Bindings.** `[[bindings]]` in config add hotkeys with their own `mode`, `save_dir`, `filename_format`, `clipboard`, `save`. `hotkeys::parse_all` turns config into `(Mode, Target, HotKey)`; `Target` rides the `Session` to `output::emit`.
+- **Settings window.** `clippy.exe --settings [--config PATH]` (opened from the tray) is a separate eframe process. `settings/model.rs` holds `Draft`, validation and a comment-preserving save (`toml_edit`, temp file + rename); the running app picks the change up through the normal config hot reload. `settings/keys.rs` polls Win32 key state for the capture box (egui cannot see PrintScreen); while capturing, the settings process holds a named mutex (`platform::CaptureGuard`) and the main app ignores hotkeys. Start with Windows is the HKCU Run value `clippy`, not a config key.
 - **Config** (`%APPDATA%\clippy\config.toml`) is hot-reloaded: `notify` watches the parent dir (editors save via rename), debounced 200 ms, parsed into `Arc<ArcSwap<Config>>`. A bad file keeps the previous config. Defaults for every field.
 - **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `clippy.log` (only `clippy::` targets, to hide wgpu noise).
 

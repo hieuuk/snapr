@@ -155,3 +155,5 @@ Unit tests for modules with no UI/OS dependency:
 - `output`: filename formatting; save to a temp folder.
 
 `capture`, `hotkeys`, `tray`, and the egui `overlay` need a real desktop: covered by a manual checklist kept in the repo (region, fullscreen, window on a high-DPI display; hotkey conflict).
+
+Update 2026-10-15: a settings window was added; see docs/superpowers/specs/2026-10-15-settings-window-design.md.
