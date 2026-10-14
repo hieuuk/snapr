@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::time::Instant;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+    HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
 pub enum Cmd {
@@ -136,6 +136,8 @@ pub struct App {
     cfg: Shared,
     hotkeys: Hotkeys,
     state: State,
+    /// eframe can show the window after its first paint despite `with_visible(false)`.
+    hid_frames: u8,
     _tray: tray_icon::TrayIcon,
     _watcher: notify::RecommendedWatcher,
 }
@@ -170,7 +172,7 @@ impl App {
         .map_err(|e| e.to_string())?;
 
         telemetry::event("app_start", json!({ "version": env!("CARGO_PKG_VERSION") }));
-        Ok(Self { rx, cfg, hotkeys, state: State::Idle, _tray: tray, _watcher: watcher })
+        Ok(Self { rx, cfg, hotkeys, state: State::Idle, hid_frames: 0, _tray: tray, _watcher: watcher })
     }
 
     fn on_config_changed(&mut self) {
@@ -247,13 +249,22 @@ impl App {
     }
 }
 
-/// Cover exactly the monitor (physical pixels), topmost, and take focus.
-fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), size: (u32, u32)) {
-    let hwnd = frame.window_handle().ok().and_then(|h| match h.as_raw() {
+fn hwnd_of(frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
+    frame.window_handle().ok().and_then(|h| match h.as_raw() {
         RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
         _ => None,
-    });
-    if let Some(hwnd) = hwnd {
+    })
+}
+
+fn hide_native(frame: &eframe::Frame) {
+    if let Some(hwnd) = hwnd_of(frame) {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+    }
+}
+
+/// Cover exactly the monitor (physical pixels), topmost, and take focus.
+fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), size: (u32, u32)) {
+    if let Some(hwnd) = hwnd_of(frame) {
         unsafe {
             // Twice: moving onto a monitor with a different scale makes winit rescale the window
             // (WM_DPICHANGED); the second call runs after that and pins the exact physical rect.
@@ -269,6 +280,11 @@ fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), 
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.hid_frames < 5 && matches!(self.state, State::Idle) {
+            hide_native(frame);
+            self.hid_frames += 1;
+            ctx.request_repaint();
+        }
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
                 Cmd::Quit => std::process::exit(0),
