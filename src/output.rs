@@ -6,10 +6,31 @@ pub fn filename(format: &str, now: chrono::DateTime<chrono::Local>) -> String {
     // A bad strftime pattern makes `format` panic via Display, so render through write!.
     use std::fmt::Write;
     let mut s = String::new();
-    if write!(s, "{}", now.format(format)).is_err() || s.is_empty() {
+    if write!(s, "{}", now.format(format)).is_err() {
+        s.clear();
+    }
+    let mut s = sanitize(&s);
+    if s.is_empty() {
         s = now.format("clippy_%Y-%m-%d_%H-%M-%S").to_string();
     }
     format!("{s}.png")
+}
+
+/// Make `name` a legal Windows file name stem: illegal characters become `_`, trailing dots and
+/// spaces (which Windows silently drops) are trimmed, device names like `CON` get a `_` prefix.
+fn sanitize(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == ' ' || c == '.');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n != "0" && n.chars().all(|d| d.is_ascii_digit())));
+    if reserved { format!("_{trimmed}") } else { trimmed.to_string() }
 }
 
 pub fn save_png(img: &RgbaImage, dir: &Path, format: &str) -> std::io::Result<PathBuf> {
@@ -81,6 +102,23 @@ mod tests {
     fn filename_uses_format() {
         let t = chrono::Local.with_ymd_and_hms(2026, 10, 14, 9, 5, 7).unwrap();
         assert_eq!(filename("shot_%Y%m%d_%H%M%S", t), "shot_20261014_090507.png");
+    }
+
+    #[test]
+    fn windows_invalid_chars_are_replaced() {
+        let t = chrono::Local.with_ymd_and_hms(2026, 10, 14, 9, 5, 7).unwrap();
+        // `%H:%M` is the classic: ':' is illegal in a Windows filename.
+        assert_eq!(filename("shot_%H:%M:%S", t), "shot_09_05_07.png");
+        assert_eq!(filename("a/b\\c*d?e\"f<g>h|i", t), "a_b_c_d_e_f_g_h_i.png");
+    }
+
+    #[test]
+    fn reserved_and_trailing_names_are_made_safe() {
+        let t = chrono::Local.with_ymd_and_hms(2026, 10, 14, 9, 5, 7).unwrap();
+        assert_eq!(filename("CON", t), "_CON.png");
+        assert_eq!(filename("nul", t), "_nul.png");
+        assert_eq!(filename("shot. ", t), "shot.png");
+        assert_eq!(filename(" . ", t), "clippy_2026-10-14_09-05-07.png");
     }
 
     #[test]

@@ -23,8 +23,13 @@ pub struct Telemetry {
 
 static GLOBAL: OnceLock<Telemetry> = OnceLock::new();
 
+/// MB -> bytes without overflow on absurd config values.
+fn mb_to_bytes(mb: u64) -> u64 {
+    mb.saturating_mul(1024 * 1024)
+}
+
 pub fn init(dir: PathBuf, enabled: bool, max_mb: u64) {
-    let _ = GLOBAL.set(Telemetry::new(dir, enabled, max_mb * 1024 * 1024));
+    let _ = GLOBAL.set(Telemetry::new(dir, enabled, mb_to_bytes(max_mb)));
 }
 
 /// Record an event on the global instance; no-op before `init` or when disabled.
@@ -37,7 +42,7 @@ pub fn event(name: &str, fields: Value) {
 pub fn set_enabled(on: bool, max_mb: u64) {
     if let Some(t) = GLOBAL.get() {
         t.enabled.store(on, Ordering::Relaxed);
-        t.max_bytes.store(max_mb * 1024 * 1024, Ordering::Relaxed);
+        t.max_bytes.store(mb_to_bytes(max_mb), Ordering::Relaxed);
     }
 }
 
@@ -111,7 +116,11 @@ fn writer(dir: PathBuf, rx: mpsc::Receiver<Msg>) {
                 let size = f.metadata().map(|m| m.len()).unwrap_or(0);
                 if max > 0 && size + json.len() as u64 + 1 > max {
                     drop(file.take());
-                    let _ = std::fs::rename(dir.join("usage.jsonl"), dir.join("usage.1.jsonl"));
+                    // If the rename fails (locked or blocked backup name) drop the full log rather
+                    // than let it grow without bound.
+                    if std::fs::rename(dir.join("usage.jsonl"), dir.join("usage.1.jsonl")).is_err() {
+                        let _ = std::fs::remove_file(dir.join("usage.jsonl"));
+                    }
                     file = open(&dir);
                 }
                 if let Some(f) = file.as_mut() {
@@ -159,6 +168,25 @@ mod tests {
         }
         t.flush();
         assert!(dir.path().join("usage.1.jsonl").exists());
+        assert!(std::fs::metadata(dir.path().join("usage.jsonl")).unwrap().len() <= 300);
+    }
+
+    #[test]
+    fn huge_mb_limit_saturates() {
+        assert_eq!(mb_to_bytes(10), 10 * 1024 * 1024);
+        assert_eq!(mb_to_bytes(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn failed_rename_still_bounds_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in the way makes the rotation rename fail.
+        std::fs::create_dir(dir.path().join("usage.1.jsonl")).unwrap();
+        let t = Telemetry::new(dir.path().to_path_buf(), true, 300);
+        for i in 0..40 {
+            t.event("tick", json!({ "i": i }));
+        }
+        t.flush();
         assert!(std::fs::metadata(dir.path().join("usage.jsonl")).unwrap().len() <= 300);
     }
 
