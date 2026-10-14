@@ -8,6 +8,7 @@ mod hotkeys;
 mod output;
 mod overlay;
 mod platform;
+mod settings;
 mod telemetry;
 mod tray;
 

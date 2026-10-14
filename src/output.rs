@@ -2,14 +2,16 @@ use crate::config::{Config, Target};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
-pub fn filename(format: &str, now: chrono::DateTime<chrono::Local>) -> String {
-    // A bad strftime pattern makes `format` panic via Display, so render through write!.
+/// Render a strftime pattern; `None` if the pattern is invalid (chrono's Display would panic).
+pub fn render_pattern(format: &str, now: chrono::DateTime<chrono::Local>) -> Option<String> {
     use std::fmt::Write;
     let mut s = String::new();
-    if write!(s, "{}", now.format(format)).is_err() {
-        s.clear();
-    }
-    let mut s = sanitize(&s);
+    write!(s, "{}", now.format(format)).ok()?;
+    Some(s)
+}
+
+pub fn filename(format: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    let mut s = sanitize(&render_pattern(format, now).unwrap_or_default());
     if s.is_empty() {
         s = now.format("clippy_%Y-%m-%d_%H-%M-%S").to_string();
     }
@@ -119,6 +121,13 @@ mod tests {
         assert_eq!(filename("nul", t), "_nul.png");
         assert_eq!(filename("shot. ", t), "shot.png");
         assert_eq!(filename(" . ", t), "clippy_2026-10-14_09-05-07.png");
+    }
+
+    #[test]
+    fn render_pattern_reports_bad_patterns() {
+        let t = chrono::Local.with_ymd_and_hms(2026, 10, 14, 9, 5, 7).unwrap();
+        assert_eq!(render_pattern("%Y-%m-%d", t).as_deref(), Some("2026-10-14"));
+        assert_eq!(render_pattern("%Q%!", t), None);
     }
 
     #[test]
