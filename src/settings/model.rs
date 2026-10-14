@@ -201,11 +201,19 @@ pub fn load(path: &Path, autostart: bool) -> (Draft, Option<String>) {
 /// Apply `d` to the existing file (keeping comments/unknown keys) and replace it atomically.
 /// An unparseable existing file is first copied to `config.toml.bad` and replaced by defaults + `d`.
 pub fn save(path: &Path, d: &Draft) -> Result<(), String> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    let mut doc: DocumentMut = match existing.parse() {
-        Ok(doc) => doc,
-        Err(_) => {
-            let _ = std::fs::write(path.with_extension("toml.bad"), &existing);
+    let existing = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Unreadable (locked, not UTF-8): never replace what we could not read.
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    // Must be valid TOML *and* a valid config; otherwise the running app could not load the result.
+    let parsed = existing.parse::<DocumentMut>().ok().filter(|_| Config::parse(&existing).is_ok());
+    let mut doc: DocumentMut = match parsed {
+        Some(doc) => doc,
+        None => {
+            let bad = path.with_extension("toml.bad");
+            std::fs::write(&bad, &existing).map_err(|e| format!("cannot keep a copy at {}: {e}", bad.display()))?;
             DEFAULT_FILE.parse().expect("default config is valid")
         }
     };
@@ -371,6 +379,27 @@ keys = "shift+printscreen"
         save(&path, &draft()).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.bad")).unwrap(), "this is = = not toml");
         assert!(Config::parse(&std::fs::read_to_string(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn save_over_wrong_typed_file_keeps_a_bad_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[telemetry]
+max_file_mb = \"x\"
+").unwrap();
+        save(&path, &draft()).unwrap();
+        assert!(dir.path().join("config.toml.bad").exists());
+        assert!(Config::parse(&std::fs::read_to_string(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x80]).unwrap(); // not UTF-8
+        assert!(save(&path, &draft()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), vec![0xff, 0xfe, 0x00, 0x80]);
     }
 
     #[test]
