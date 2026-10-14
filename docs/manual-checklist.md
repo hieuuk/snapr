@@ -6,6 +6,7 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 
 ## Capture modes
 - [ ] Region: drag selects; selection handles (corners and edge midpoints) resize it; Enter saves a PNG of exactly the selection size.
+- [ ] Region: hovering highlights the window under the cursor; a plain click (no drag) picks it; a real drag still draws a free region; `snap_windows = false` turns the hover/click off.
 - [ ] Fullscreen: overlay opens straight in edit; Enter saves a full-monitor PNG.
 - [ ] Window: hover highlights the window under the cursor; click selects it; Enter saves.
 - [ ] Esc cancels from every state; nothing is saved or copied.

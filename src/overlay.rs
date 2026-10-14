@@ -409,6 +409,15 @@ impl Session {
         Outcome::Done(render::render(&crop, &doc, cfg.annotate.note_background), Some(r))
     }
 
+    /// Topmost captured window under `p` (image pixels).
+    fn window_at(&self, p: Pos2) -> Option<Rect> {
+        self.shot
+            .windows
+            .iter()
+            .find(|w| w.contains(p.x, p.y))
+            .map(|w| Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32)))
+    }
+
     fn frame(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, cfg: &Config) -> Outcome {
         let screen = ctx.content_rect();
         let (iw, ih) = self.shot.image.dimensions();
@@ -470,19 +479,18 @@ impl Session {
         if self.phase == Phase::Pick {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
             if self.mode == Mode::Window {
-                self.hover_window = p.and_then(|p| {
-                    self.shot
-                        .windows
-                        .iter()
-                        .find(|w| w.contains(p.x, p.y))
-                        .map(|w| Rect::from_min_size(pos2(w.x as f32, w.y as f32), vec2(w.w as f32, w.h as f32)))
-                });
+                self.hover_window = p.and_then(|p| self.window_at(p));
                 if pressed
                     && let Some(w) = self.hover_window {
                         self.sel = Some(w);
                         self.enter_edit();
                     }
             } else if let Some(p) = p {
+                // Region click-to-pick: hover shows the window under the cursor. Frozen while a
+                // drag is live so a click (press+release, no real drag) still has its target.
+                if matches!(self.drag, Drag::None) {
+                    self.hover_window = cfg.snap_windows.then(|| self.window_at(p)).flatten();
+                }
                 if pressed {
                     self.drag = Drag::Selecting(p);
                 }
@@ -491,6 +499,9 @@ impl Session {
                     if released {
                         self.drag = Drag::None;
                         if self.sel.is_some_and(|r| r.width() >= 4.0 && r.height() >= 4.0) {
+                            self.enter_edit();
+                        } else if let Some(w) = self.hover_window.take() {
+                            self.sel = Some(w);
                             self.enter_edit();
                         } else {
                             self.sel = None;
@@ -544,7 +555,7 @@ impl Session {
             }
         }
         if self.phase == Phase::Pick {
-            let hint = if self.mode == Mode::Window { "Click a window  -  Esc to cancel" } else { "Drag to select a region  -  Esc to cancel" };
+            let hint = if self.mode == Mode::Window { "Click a window  -  Esc to cancel" } else { if cfg.snap_windows { "Drag to select, or click a window  -  Esc to cancel" } else { "Drag to select a region  -  Esc to cancel" } };
             painter.text(pos2(screen.center().x, screen.min.y + 24.0), Align2::CENTER_TOP, hint, FontId::proportional(16.0), Color32::WHITE);
             return Outcome::Continue;
         }

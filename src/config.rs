@@ -13,6 +13,8 @@ pub struct Config {
     pub save_dir: PathBuf,
     /// chrono strftime pattern, `.png` is appended.
     pub filename_format: String,
+    /// Region mode: hovering highlights a window and a plain click picks it.
+    pub snap_windows: bool,
     pub hotkeys: Hotkeys,
     /// Extra hotkeys on top of `[hotkeys]`, each with its own mode and output.
     pub bindings: Vec<Binding>,
@@ -98,6 +100,7 @@ impl Default for Config {
         Self {
             save_dir,
             filename_format: "clippy_%Y-%m-%d_%H-%M-%S".into(),
+            snap_windows: true,
             hotkeys: Hotkeys::default(),
             bindings: Vec::new(),
             annotate: AnnotateCfg::default(),
