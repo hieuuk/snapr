@@ -99,6 +99,8 @@ enum Outcome {
 struct Session {
     mode: Mode,
     target: Target,
+    /// How the selection was made: drag | window_click | control_click | window_mode | fullscreen.
+    pick: &'static str,
     shot: Shot,
     tex: TextureHandle,
     blur_tex: Option<TextureHandle>,
@@ -213,6 +215,11 @@ impl App {
         let now = Instant::now();
         let session = Session {
             mode,
+            pick: match mode {
+                Mode::Fullscreen => "fullscreen",
+                Mode::Window => "window_mode",
+                Mode::Region => "",
+            },
             target,
             tex,
             blur_tex: None,
@@ -382,6 +389,10 @@ impl Session {
         json!({
             "mode": self.mode.name(),
             "outcome": outcome,
+            "pick": self.pick,
+            "controls_known": self.controls.iter().map(Vec::len).sum::<usize>(),
+            "target_dir_override": self.target.save_dir.is_some(),
+            "target_clipboard": self.target.clipboard, "target_save": self.target.save,
             "pick_ms": self.pick_ms,
             "edit_ms": self.edit_started.map(|t| t.elapsed().as_millis()).unwrap_or(0),
             "total_ms": self.opened.elapsed().as_millis(),
@@ -544,8 +555,10 @@ impl Session {
                     if released {
                         self.drag = Drag::None;
                         if self.sel.is_some_and(|r| r.width() >= 4.0 && r.height() >= 4.0) {
+                            self.pick = "drag";
                             self.enter_edit();
                         } else if let Some(w) = self.hover_window.take() {
+                            self.pick = if self.window_at(p) == Some(w) { "window_click" } else { "control_click" };
                             self.sel = Some(w);
                             self.enter_edit();
                         } else {
