@@ -3,7 +3,7 @@
 
 use crate::annotate::{self, Doc, Handle, Pos, ShapeKind, pos, render};
 use crate::capture::{self, Mode, Shot};
-use crate::config::{self, Config, Shared, parse_color};
+use crate::config::{self, Config, Shared, Target, parse_color};
 use crate::hotkeys::Hotkeys;
 use crate::{output, telemetry};
 use eframe::egui::{
@@ -98,6 +98,7 @@ enum Outcome {
 
 struct Session {
     mode: Mode,
+    target: Target,
     shot: Shot,
     tex: TextureHandle,
     blur_tex: Option<TextureHandle>,
@@ -143,7 +144,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, cfg: Shared, cfg_path: std::path::PathBuf) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let mut hotkeys = Hotkeys::new()?;
-        hotkeys.apply(&cfg.load().hotkeys);
+        hotkeys.apply(&cfg.load());
 
         let ctx = cc.egui_ctx.clone();
         let t = tx.clone();
@@ -174,12 +175,12 @@ impl App {
 
     fn on_config_changed(&mut self) {
         let c = self.cfg.load();
-        self.hotkeys.apply(&c.hotkeys);
+        self.hotkeys.apply(&c);
         telemetry::set_enabled(c.telemetry.enabled, c.telemetry.max_file_mb);
         telemetry::event("config_reload", json!({}));
     }
 
-    fn start(&mut self, ctx: &egui::Context, frame: &eframe::Frame, mode: Mode) {
+    fn start(&mut self, ctx: &egui::Context, frame: &eframe::Frame, mode: Mode, target: Target) {
         let t0 = Instant::now();
         let shot = match capture::grab() {
             Ok(s) => s,
@@ -207,6 +208,7 @@ impl App {
         let now = Instant::now();
         let session = Session {
             mode,
+            target,
             tex,
             blur_tex: None,
             blur_rx: Some(spawn_blur_preview(ctx, &shot.image)),
@@ -274,8 +276,8 @@ impl eframe::App for App {
                 Cmd::Hotkey(id) => {
                     // A second press while the overlay is open is ignored.
                     if matches!(self.state, State::Idle)
-                        && let Some(mode) = self.hotkeys.mode_for(id) {
-                            self.start(ctx, frame, mode);
+                        && let Some((mode, target)) = self.hotkeys.action_for(id) {
+                            self.start(ctx, frame, mode, target);
                         }
                 }
             }
@@ -295,9 +297,10 @@ impl eframe::App for App {
             Outcome::Done(img, sel) => {
                 self.go_idle(&ctx);
                 let mut report = s.report("finished");
+                let target = s.target.clone();
                 // Encode + write + clipboard off the UI thread so the next hotkey is never blocked.
                 std::thread::spawn(move || {
-                    let e = output::emit(&img, &cfg);
+                    let e = output::emit(&img, &cfg, &target);
                     if let Some(obj) = report.as_object_mut() {
                         obj.extend(
                             json!({

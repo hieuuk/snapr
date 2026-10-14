@@ -31,5 +31,7 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 - [ ] Toggle `[telemetry] enabled`: `usage.jsonl` starts/stops growing. Note text never appears in it.
 - [ ] Point `save_dir` at an unwritable place: clipboard still receives the image.
 
+- [ ] Add a `[[bindings]]` entry with its own `save_dir`: that key saves there, `clipboard = false` skips the clipboard.
+
 ## Tray
 - [ ] Tray icon shows; Quit exits the process.

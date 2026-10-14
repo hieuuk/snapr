@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, Target};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
@@ -43,22 +43,29 @@ pub struct Emitted {
     pub clipboard_ok: bool,
 }
 
-pub fn emit(img: &RgbaImage, cfg: &Config) -> Emitted {
+pub fn emit(img: &RgbaImage, cfg: &Config, target: &Target) -> Emitted {
     // Clipboard first: it needs only raw pixels, so a slow or hung save target (dead network
     // share, PNG encode of a big shot) never delays the paste.
-    let clipboard_ok = match copy_clipboard(img) {
-        Ok(()) => true,
-        Err(e) => {
-            log::error!("clipboard failed: {e}");
-            false
-        }
-    };
+    let clipboard_ok = target.clipboard
+        && match copy_clipboard(img) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("clipboard failed: {e}");
+                false
+            }
+        };
     let t = std::time::Instant::now();
-    let saved = match save_png(img, &cfg.save_dir, &cfg.filename_format) {
-        Ok(p) => std::fs::metadata(&p).ok().map(|m| m.len()),
-        Err(e) => {
-            log::error!("save failed: {e}");
-            None
+    let dir = target.save_dir.as_deref().unwrap_or(&cfg.save_dir);
+    let format = target.filename_format.as_deref().unwrap_or(&cfg.filename_format);
+    let saved = if !target.save {
+        None
+    } else {
+        match save_png(img, dir, format) {
+            Ok(p) => std::fs::metadata(&p).ok().map(|m| m.len()),
+            Err(e) => {
+                log::error!("save failed: {e}");
+                None
+            }
         }
     };
     let save_ms = t.elapsed().as_millis();
@@ -110,5 +117,21 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let img = RgbaImage::new(2, 2);
         assert!(save_png(&img, &file.join("sub"), "a").is_err());
+    }
+
+    #[test]
+    fn target_overrides_dir_and_can_skip_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (default_dir, other) = (tmp.path().join("default"), tmp.path().join("other"));
+        let cfg = Config { save_dir: default_dir.clone(), ..Config::default() };
+        let img = RgbaImage::new(2, 2);
+        let t = Target { save_dir: Some(other.clone()), clipboard: false, ..Target::default() };
+        let e = emit(&img, &cfg, &t);
+        assert!(e.saved_bytes.is_some() && !e.clipboard_ok);
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+        assert!(!default_dir.exists());
+        let t = Target { clipboard: false, save: false, ..Target::default() };
+        assert!(emit(&img, &cfg, &t).saved_bytes.is_none());
+        assert!(!default_dir.exists());
     }
 }

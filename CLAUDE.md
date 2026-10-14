@@ -22,6 +22,7 @@ One long-lived process. `main.rs` sets DPI awareness, loads config, starts telem
 - **annotate/** has no UI types. `model.rs`: shapes, hit-testing, move/resize, undo/redo (whole-list snapshots; call `Doc::checkpoint()` before a live drag edit). `render.rs`: rasterises onto the cropped image; blur always samples the original pixels so shapes beneath a blur don't show through. Shapes are kept in full-screen coordinates while editing and translated to selection-local at finish.
 - **Blur preview** on screen is a quarter-res texture built on a worker thread at capture time; the saved blur is the real full-res one, so they differ slightly.
 - **Output** (`output::emit`) runs on a background thread after the overlay hides; clipboard and PNG save are independent (one failing doesn't stop the other).
+- **Bindings.** `[[bindings]]` in config add hotkeys with their own `mode`, `save_dir`, `filename_format`, `clipboard`, `save`. `hotkeys::parse_all` turns config into `(Mode, Target, HotKey)`; `Target` rides the `Session` to `output::emit`.
 - **Config** (`%APPDATA%\clippy\config.toml`) is hot-reloaded: `notify` watches the parent dir (editors save via rename), debounced 200 ms, parsed into `Arc<ArcSwap<Config>>`. A bad file keeps the previous config. Defaults for every field.
 - **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `clippy.log` (only `clippy::` targets, to hide wgpu noise).
 

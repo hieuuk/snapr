@@ -20,6 +20,15 @@ impl Mode {
             Mode::Window => "window",
         }
     }
+
+    pub fn from_name(s: &str) -> Option<Mode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "region" => Some(Mode::Region),
+            "fullscreen" => Some(Mode::Fullscreen),
+            "window" => Some(Mode::Window),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

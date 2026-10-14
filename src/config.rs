@@ -14,8 +14,53 @@ pub struct Config {
     /// chrono strftime pattern, `.png` is appended.
     pub filename_format: String,
     pub hotkeys: Hotkeys,
+    /// Extra hotkeys on top of `[hotkeys]`, each with its own mode and output.
+    pub bindings: Vec<Binding>,
     pub annotate: AnnotateCfg,
     pub telemetry: TelemetryCfg,
+}
+
+/// `[[bindings]]`: one extra hotkey. Unset output fields fall back to the top-level config.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Binding {
+    pub keys: String,
+    /// region | fullscreen | window
+    pub mode: String,
+    /// Overrides top-level `save_dir`.
+    pub save_dir: Option<PathBuf>,
+    /// Overrides top-level `filename_format`.
+    pub filename_format: Option<String>,
+    pub clipboard: bool,
+    /// false = clipboard only, no PNG.
+    pub save: bool,
+}
+
+impl Default for Binding {
+    fn default() -> Self {
+        Self { keys: String::new(), mode: "region".into(), save_dir: None, filename_format: None, clipboard: true, save: true }
+    }
+}
+
+/// What to do with a finished capture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub save_dir: Option<PathBuf>,
+    pub filename_format: Option<String>,
+    pub clipboard: bool,
+    pub save: bool,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self { save_dir: None, filename_format: None, clipboard: true, save: true }
+    }
+}
+
+impl From<&Binding> for Target {
+    fn from(b: &Binding) -> Self {
+        Self { save_dir: b.save_dir.clone(), filename_format: b.filename_format.clone(), clipboard: b.clipboard, save: b.save }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -54,6 +99,7 @@ impl Default for Config {
             save_dir,
             filename_format: "clippy_%Y-%m-%d_%H-%M-%S".into(),
             hotkeys: Hotkeys::default(),
+            bindings: Vec::new(),
             annotate: AnnotateCfg::default(),
             telemetry: TelemetryCfg::default(),
         }
@@ -121,6 +167,14 @@ pub const DEFAULT_FILE: &str = "# clippy config. Saved changes are applied immed
 region = \"ctrl+shift+1\"\n\
 fullscreen = \"ctrl+shift+2\"\n\
 window = \"ctrl+shift+3\"\n\
+\n\
+# Extra hotkeys with their own mode / output folder. Add as many as you like:\n\
+# [[bindings]]\n\
+# keys = \"ctrl+shift+4\"\n\
+# mode = \"region\"          # region | fullscreen | window\n\
+# save_dir = \"D:\\\\Shots\"   # optional, default: top-level save_dir\n\
+# clipboard = true         # optional, default true\n\
+# save = true              # optional, false = clipboard only\n\
 \n\
 [annotate]\n\
 default_tool = \"rect\"   # select | line | rect | note | blur\n\
