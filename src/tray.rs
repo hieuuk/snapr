@@ -13,21 +13,22 @@ pub fn build() -> Result<TrayIcon, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 32x32 viewfinder: dark rounded square with a red-bordered light window in the middle.
+/// The app icon (`assets/tray.png`, 64x64 RGBA); Windows scales it to the tray size.
 fn icon() -> Result<Icon, String> {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let edge = x.min(y).min(N - 1 - x).min(N - 1 - y);
-            let px = match edge {
-                0..=1 => [0, 0, 0, 0],
-                2..=4 => [255, 60, 60, 255],
-                5..=6 => [30, 30, 30, 255],
-                _ => [235, 235, 235, 255],
-            };
-            rgba.extend_from_slice(&px);
-        }
+    let img = image::load_from_memory(include_bytes!("../assets/tray.png")).map_err(|e| e.to_string())?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn embedded_tray_icon_decodes_and_is_not_blank() {
+        let icon = super::icon();
+        assert!(icon.is_ok(), "{:?}", icon.err());
+        let img = image::load_from_memory(include_bytes!("../assets/tray.png")).unwrap().into_rgba8();
+        assert_eq!(img.dimensions(), (64, 64));
+        let opaque = img.pixels().filter(|p| p.0[3] > 200).count();
+        assert!(opaque > 500, "icon should have visible pixels, got {opaque}");
     }
-    Icon::from_rgba(rgba, N, N).map_err(|e| e.to_string())
 }
