@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Clippy is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
+Snapr is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
 
 ## Commands
 
@@ -22,15 +22,16 @@ One long-lived process. `main.rs` sets DPI awareness, loads config, starts telem
 - **annotate/** has no UI types. `model.rs`: shapes, hit-testing, move/resize, undo/redo (whole-list snapshots; call `Doc::checkpoint()` before a live drag edit). `render.rs`: rasterises onto the cropped image; blur always samples the original pixels so shapes beneath a blur don't show through. Shapes are kept in full-screen coordinates while editing and translated to selection-local at finish.
 - **Blur preview** on screen is a quarter-res texture built on a worker thread at capture time; the saved blur is the real full-res one, so they differ slightly.
 - **Output** (`output::emit`) runs on a background thread after the overlay hides; clipboard and PNG save are independent (one failing doesn't stop the other).
-- **Click-to-pick (region mode).** `snap_windows` highlights the window under the cursor; a click without a real drag picks it. `detect_controls` adds `controls.rs`: a worker thread walks the top 12 windows' UI Automation trees (capped: 1500 elements, depth 12, 500 ms) and hover picks the smallest control rect. Needed because the overlay is topmost, so live `ElementFromPoint` would only hit clippy.
+- **Click-to-pick (region mode).** `snap_windows` highlights the window under the cursor; a click without a real drag picks it. `detect_controls` adds `controls.rs`: a worker thread walks the top 12 windows' UI Automation trees (capped: 1500 elements, depth 12, 500 ms) and hover picks the smallest control rect. Needed because the overlay is topmost, so live `ElementFromPoint` would only hit snapr.
 - **Bindings.** `[[bindings]]` in config add hotkeys with their own `mode`, `save_dir`, `filename_format`, `clipboard`, `save`. `hotkeys::parse_all` turns config into `(Mode, Target, HotKey)`; `Target` rides the `Session` to `output::emit`.
-- **Settings window.** `clippy.exe --settings [--config PATH]` (opened from the tray) is a separate eframe process. `settings/model.rs` holds `Draft`, validation and a comment-preserving save (`toml_edit`, temp file + rename); the running app picks the change up through the normal config hot reload. `settings/keys.rs` polls Win32 key state for the capture box (egui cannot see PrintScreen); while capturing, the settings process holds a named mutex (`platform::CaptureGuard`) and the main app ignores hotkeys. Start with Windows is the HKCU Run value `clippy`, not a config key.
-- **Config** (`%APPDATA%\clippy\config.toml`) is hot-reloaded: `notify` watches the parent dir (editors save via rename), debounced 200 ms, parsed into `Arc<ArcSwap<Config>>`. A bad file keeps the previous config. Defaults for every field.
-- **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `clippy.log` (only `clippy::` targets, to hide wgpu noise).
+- **Settings window.** `snapr.exe --settings [--config PATH]` (opened from the tray) is a separate eframe process. `settings/model.rs` holds `Draft`, validation and a comment-preserving save (`toml_edit`, temp file + rename); the running app picks the change up through the normal config hot reload. `settings/keys.rs` polls Win32 key state for the capture box (egui cannot see PrintScreen); while capturing, the settings process holds a named mutex (`platform::CaptureGuard`) and the main app ignores hotkeys. Start with Windows is the HKCU Run value `snapr`, not a config key.
+- **Config** (`%APPDATA%\snapr\config.toml`) is hot-reloaded: `notify` watches the parent dir (editors save via rename), debounced 200 ms, parsed into `Arc<ArcSwap<Config>>`. A bad file keeps the previous config. Defaults for every field.
+- **Rename.** The app was `clippy` before `snapr`; `config::migrate_legacy` copies `%APPDATA%\clippy\config.toml` to the new folder once. Tray menu: Settings, Open screenshots folder / config / log (via `explorer`), Quit. CI is `.github/workflows/ci.yml`; pushing a `v*` tag builds the zip + sha256 release.
+- **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `snapr.log` (only `snapr::` targets, to hide wgpu noise).
 
 ## Gotchas
 
 - Default hotkeys are Ctrl+Shift+1/2/3; another app may already own a key. Registration failures are logged and skipped, not fatal.
 - `platform.rs`: single-instance mutex and message boxes (release builds have no console, so startup failures must be shown there). Quit waits up to 3 s for in-flight saves (`PENDING_OUTPUT`), then closes the viewport; do not use `process::exit`.
-- Config errors show in the tray tooltip (`App::set_config_error`); the tray accessibility name does not mirror it, so verify via `clippy.log`.
+- Config errors show in the tray tooltip (`App::set_config_error`); the tray accessibility name does not mirror it, so verify via `snapr.log`.
 - Dependencies are recent (eframe 0.36: `App::ui`/`logic`, not `update`); check the source in `~/.cargo/registry` rather than older docs.

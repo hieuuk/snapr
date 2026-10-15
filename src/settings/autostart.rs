@@ -8,7 +8,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALUE_NAME: &str = "clippy";
+const VALUE_NAME: &str = "snapr";
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn run_value_quotes_the_path() {
-        assert_eq!(run_value(Path::new(r"C:\Program Files\clippy\clippy.exe")), r#""C:\Program Files\clippy\clippy.exe""#);
+        assert_eq!(run_value(Path::new(r"C:\Program Files\snapr\snapr.exe")), r#""C:\Program Files\snapr\snapr.exe""#);
     }
 
     #[test]

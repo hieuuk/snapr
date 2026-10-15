@@ -175,8 +175,24 @@ impl App {
         }));
         let ctx = cc.egui_ctx.clone();
         let t = tx.clone();
+        let cfg_for_menu = cfg.clone();
+        let config_path = cfg_path.clone();
         tray_icon::menu::MenuEvent::set_event_handler(Some(move |e: tray_icon::menu::MenuEvent| {
-            if e.id.0 == "settings" {
+            let open = |p: std::path::PathBuf| {
+                // explorer opens folders, and files in their default app.
+                if let Err(err) = std::process::Command::new("explorer").arg(&p).spawn() {
+                    log::error!("cannot open {}: {err}", p.display());
+                }
+            };
+            if e.id.0 == "folder" {
+                let dir = cfg_for_menu.load().save_dir.clone();
+                let _ = std::fs::create_dir_all(&dir);
+                open(dir);
+            } else if e.id.0 == "config" {
+                open(config_path.clone());
+            } else if e.id.0 == "log" {
+                open(config_path.with_file_name("snapr.log"));
+            } else if e.id.0 == "settings" {
                 // Separate process: the settings window cannot disturb capture.
                 match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn()) {
                     Ok(_) => {}
@@ -218,8 +234,8 @@ impl App {
     fn set_config_error(&self, err: Option<&str>) {
         let tip = match err {
             // Win32 tooltips hold 127 chars.
-            Some(e) => format!("clippy - config error: {e}").chars().take(120).collect(),
-            None => "clippy".to_string(),
+            Some(e) => format!("snapr - config error: {e}").chars().take(120).collect(),
+            None => "snapr".to_string(),
         };
         if let Err(e) = self.tray.set_tooltip(Some(&tip)) {
             log::warn!("tray tooltip not updated: {e}");

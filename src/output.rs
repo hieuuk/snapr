@@ -13,7 +13,7 @@ pub fn render_pattern(format: &str, now: chrono::DateTime<chrono::Local>) -> Opt
 pub fn filename(format: &str, now: chrono::DateTime<chrono::Local>) -> String {
     let mut s = sanitize(&render_pattern(format, now).unwrap_or_default());
     if s.is_empty() {
-        s = now.format("clippy_%Y-%m-%d_%H-%M-%S").to_string();
+        s = now.format("snapr_%Y-%m-%d_%H-%M-%S").to_string();
     }
     format!("{s}.png")
 }
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(filename("CON", t), "_CON.png");
         assert_eq!(filename("nul", t), "_nul.png");
         assert_eq!(filename("shot. ", t), "shot.png");
-        assert_eq!(filename(" . ", t), "clippy_2026-10-14_09-05-07.png");
+        assert_eq!(filename(" . ", t), "snapr_2026-10-14_09-05-07.png");
     }
 
     #[test]
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn bad_format_falls_back() {
         let t = chrono::Local.with_ymd_and_hms(2026, 10, 14, 9, 5, 7).unwrap();
-        assert_eq!(filename("%Q%!", t), "clippy_2026-10-14_09-05-07.png");
+        assert_eq!(filename("%Q%!", t), "snapr_2026-10-14_09-05-07.png");
     }
 
     #[test]

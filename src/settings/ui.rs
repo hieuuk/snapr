@@ -26,12 +26,12 @@ pub struct SettingsApp {
 pub fn run(path: PathBuf) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("clippy settings")
+            .with_title("snapr settings")
             .with_inner_size([600.0, 720.0])
             .with_min_inner_size([480.0, 400.0]),
         ..Default::default()
     };
-    eframe::run_native("clippy settings", options, Box::new(move |_cc| Ok(Box::new(SettingsApp::new(path)))))
+    eframe::run_native("snapr settings", options, Box::new(move |_cc| Ok(Box::new(SettingsApp::new(path)))))
 }
 
 impl SettingsApp {
@@ -72,7 +72,7 @@ impl SettingsApp {
             self.status = Some((true, format!("Saved, but could not change Start with Windows: {e}")));
             return;
         }
-        self.status = Some((false, "Saved. Changes apply now. If a hotkey does nothing, another program may own it (see clippy.log).".into()));
+        self.status = Some((false, "Saved. Changes apply now. If a hotkey does nothing, another program may own it (see snapr.log).".into()));
     }
 
     /// One hotkey row: text box, Capture button, error line.

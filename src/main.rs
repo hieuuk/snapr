@@ -19,16 +19,19 @@ fn main() -> eframe::Result {
     capture::set_dpi_aware();
 
     let dir = config::config_dir();
+    if let Some(parent) = dir.parent() {
+        config::migrate_legacy(&dir, &parent.join("clippy"));
+    }
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("clippy.log")) {
-        let cfg = simplelog::ConfigBuilder::new().add_filter_allow_str("clippy").build();
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("snapr.log")) {
+        let cfg = simplelog::ConfigBuilder::new().add_filter_allow_str("snapr").build();
         let _ = simplelog::WriteLogger::init(log::LevelFilter::Info, cfg, f);
     }
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--settings") {
-        if !platform::acquire_named(r"Local\clippy-settings") {
+        if !platform::acquire_named(r"Local\snapr-settings") {
             return Ok(()); // already open
         }
         let path = args
@@ -40,7 +43,7 @@ fn main() -> eframe::Result {
         let result = settings::run(path);
         if let Err(e) = &result {
             log::error!("settings window failed: {e}");
-            platform::error_box(&format!("clippy settings could not open:
+            platform::error_box(&format!("snapr settings could not open:
 
 {e}"));
         }
@@ -49,7 +52,7 @@ fn main() -> eframe::Result {
 
     if !platform::first_instance() {
         log::info!("second instance refused");
-        platform::info_box("clippy is already running. Look for its icon in the system tray.");
+        platform::info_box("snapr is already running. Look for its icon in the system tray.");
         return Ok(());
     }
 
@@ -60,7 +63,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("clippy")
+            .with_title("snapr")
             .with_visible(false)
             .with_decorations(false)
             .with_taskbar(false)
@@ -68,14 +71,14 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "clippy",
+        "snapr",
         options,
         Box::new(move |cc| overlay::App::new(cc, shared, path, cfg_err).map(|a| Box::new(a) as Box<dyn eframe::App>).map_err(Into::into)),
     );
     if let Err(e) = &result {
         // Release builds have no console, so without this a failed start looks like nothing happened.
         log::error!("startup failed: {e}");
-        platform::error_box(&format!("clippy could not start:\n\n{e}\n\nDetails are in clippy.log next to config.toml."));
+        platform::error_box(&format!("snapr could not start:\n\n{e}\n\nDetails are in snapr.log next to config.toml."));
     }
     result
 }

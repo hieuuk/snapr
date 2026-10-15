@@ -23,10 +23,10 @@ pub fn acquire_named(name: &str) -> bool {
 }
 
 pub fn first_instance() -> bool {
-    acquire_named(r"Local\clippy-single-instance")
+    acquire_named(r"Local\snapr-single-instance")
 }
 
-const CAPTURE_MUTEX: &str = r"Local\clippy-capturing-hotkey";
+const CAPTURE_MUTEX: &str = r"Local\snapr-capturing-hotkey";
 
 /// Held by the settings window while it is capturing a key; the main app ignores hotkeys then,
 /// so capturing a key that is already registered does not fire a screenshot.
@@ -67,11 +67,11 @@ fn show(title: &str, text: &str, icon: u32) {
 }
 
 pub fn error_box(text: &str) {
-    show("clippy", text, MB_ICONERROR);
+    show("snapr", text, MB_ICONERROR);
 }
 
 pub fn info_box(text: &str) {
-    show("clippy", text, MB_ICONINFORMATION);
+    show("snapr", text, MB_ICONINFORMATION);
 }
 
 #[cfg(test)]
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn acquire_named_is_true_once_per_name() {
         // Same process: CreateMutex returns ERROR_ALREADY_EXISTS for the second call.
-        let name = r"Local\clippy-test-acquire";
+        let name = r"Local\snapr-test-acquire";
         assert!(acquire_named(name));
         assert!(!acquire_named(name));
     }

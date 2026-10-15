@@ -4,8 +4,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("FileDescription", "clippy screenshot tool");
-        res.set("ProductName", "clippy");
+        res.set("FileDescription", "snapr screenshot tool");
+        res.set("ProductName", "snapr");
         if let Err(e) = res.compile() {
             // A missing resource compiler must not break `cargo build`; the exe just has no icon.
             println!("cargo:warning=could not embed icon: {e}");

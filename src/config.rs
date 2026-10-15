@@ -101,7 +101,7 @@ impl Default for Config {
             .unwrap_or_else(|| PathBuf::from("Screenshots"));
         Self {
             save_dir,
-            filename_format: "clippy_%Y-%m-%d_%H-%M-%S".into(),
+            filename_format: "snapr_%Y-%m-%d_%H-%M-%S".into(),
             snap_windows: true,
             detect_controls: true,
             hotkeys: Hotkeys::default(),
@@ -160,14 +160,26 @@ pub fn parse_color(s: &str) -> [u8; 4] {
 
 pub fn config_dir() -> PathBuf {
     directories::BaseDirs::new()
-        .map(|d| d.config_dir().join("clippy"))
+        .map(|d| d.config_dir().join("snapr"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub const DEFAULT_FILE: &str = "# clippy config. Saved changes are applied immediately.\n\
+/// The app was called "clippy" before it was renamed. If there is no config in `new_dir` yet but
+/// one in `old_dir`, copy it over (the old folder is left alone).
+pub fn migrate_legacy(new_dir: &Path, old_dir: &Path) {
+    let (new, old) = (new_dir.join("config.toml"), old_dir.join("config.toml"));
+    if !new.exists() && old.exists() {
+        let _ = std::fs::create_dir_all(new_dir);
+        if let Err(e) = std::fs::copy(&old, &new) {
+            log::warn!("cannot migrate old config: {e}");
+        }
+    }
+}
+
+pub const DEFAULT_FILE: &str = "# snapr config. Saved changes are applied immediately.\n\
 # Only set what you want to change; everything else uses defaults.\n\
 # save_dir = \"C:\\\\Users\\\\you\\\\Pictures\\\\Screenshots\"\n\
-# filename_format = \"clippy_%Y-%m-%d_%H-%M-%S\"\n\
+# filename_format = \"snapr_%Y-%m-%d_%H-%M-%S\"\n\
 \n\
 [hotkeys]\n\
 region = \"ctrl+shift+1\"\n\
@@ -271,6 +283,23 @@ pub fn watch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_config_is_copied_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("clippy"), tmp.path().join("snapr"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("config.toml"), "snap_windows = false
+").unwrap();
+        migrate_legacy(&new, &old);
+        assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "snap_windows = false
+");
+        std::fs::write(new.join("config.toml"), "mine = 1
+").unwrap();
+        migrate_legacy(&new, &old);
+        assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "mine = 1
+", "must not overwrite");
+    }
+
     use super::*;
 
     #[test]

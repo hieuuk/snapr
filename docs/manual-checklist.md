@@ -2,7 +2,7 @@
 
 `capture`, `hotkeys`, `tray` and `overlay` need a real desktop, so unit tests don't cover them. Run through this before a release. Use `cargo run --release`.
 
-Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` window. Config: `%APPDATA%\clippy\config.toml`.
+Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` window. Config: `%APPDATA%\snapr\config.toml`.
 
 ## Capture modes
 - [ ] Region: drag selects; selection handles (corners and edge midpoints) resize it; Enter saves a PNG of exactly the selection size.
@@ -27,8 +27,8 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 ## Config hot reload (app stays running)
 - [ ] Change `save_dir`: next capture lands in the new folder.
 - [ ] Change a hotkey: old key stops working, new key works.
-- [ ] Set a hotkey another app owns: app keeps running, `clippy.log` has an error line, other hotkeys still work.
-- [ ] Save an invalid TOML file: `clippy.log` has an error, old config still active.
+- [ ] Set a hotkey another app owns: app keeps running, `snapr.log` has an error line, other hotkeys still work.
+- [ ] Save an invalid TOML file: `snapr.log` has an error, old config still active.
 - [ ] Toggle `[telemetry] enabled`: `usage.jsonl` starts/stops growing. Note text never appears in it.
 - [ ] Point `save_dir` at an unwritable place: clipboard still receives the image.
 
@@ -36,7 +36,7 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 
 ## Reliability
 - [ ] Launch a second copy: message box says it is already running; first copy unaffected.
-- [ ] Break the config (invalid TOML): tray tooltip becomes `clippy - config error: ...`, old settings still work; fixing the file restores the tooltip.
+- [ ] Break the config (invalid TOML): tray tooltip becomes `snapr - config error: ...`, old settings still work; fixing the file restores the tooltip.
 - [ ] Tray > Quit while a save is running: the PNG is complete and the process exits.
 - [ ] `filename_format = "%H:%M"` still saves (colons become `_`).
 - [ ] Alt-tab away mid-drag (selection and annotation): the drag ends, no stuck rectangle.
