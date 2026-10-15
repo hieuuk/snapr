@@ -5,9 +5,19 @@ use std::sync::OnceLock;
 
 const BLUR_SIGMA: f32 = 8.0;
 
-fn font() -> &'static FontArc {
-    static FONT: OnceLock<FontArc> = OnceLock::new();
-    FONT.get_or_init(|| {
+/// Windows fonts used for characters the bundled font lacks (accents beyond Latin, CJK, emoji).
+const FALLBACK_FILES: [&str; 4] = ["segoeui.ttf", "msyh.ttc", "malgun.ttf", "seguisym.ttf"];
+
+/// Raw bytes of the installed fallback fonts, for both the saved image and the on-screen preview.
+pub fn system_fallbacks() -> Vec<(String, Vec<u8>)> {
+    let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts");
+    FALLBACK_FILES.iter().filter_map(|f| Some((format!("sys-{f}"), std::fs::read(dir.join(f)).ok()?))).collect()
+}
+
+/// Index 0 is the bundled font; the rest are whichever system fallbacks could be loaded.
+fn fonts() -> &'static [FontArc] {
+    static FONTS: OnceLock<Vec<FontArc>> = OnceLock::new();
+    FONTS.get_or_init(|| {
         let defs = egui::FontDefinitions::default();
         // Any bundled egui font will do; prefer the proportional one.
         let data = defs
@@ -15,8 +25,31 @@ fn font() -> &'static FontArc {
             .get("Ubuntu-Light")
             .or_else(|| defs.font_data.values().next())
             .expect("egui ships default fonts");
-        FontArc::try_from_vec(data.font.to_vec()).expect("valid font")
+        let mut v = vec![FontArc::try_from_vec(data.font.to_vec()).expect("valid font")];
+        v.extend(system_fallbacks().into_iter().filter_map(|(_, bytes)| FontArc::try_from_vec(bytes).ok()));
+        v
     })
+}
+
+/// First font that has a glyph for `c` (0 if none does: the bundled font draws its "missing" box).
+fn font_index(c: char) -> usize {
+    use ab_glyph::Font;
+    fonts().iter().position(|f| f.glyph_id(c).0 != 0).unwrap_or(0)
+}
+
+/// Draw `text` left to right, switching font per run of characters.
+fn draw_text(img: &mut RgbaImage, color: Rgba<u8>, x: i32, y: i32, scale: PxScale, text: &str) {
+    let mut x = x;
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let idx = font_index(first);
+        let end = rest.char_indices().find(|(_, c)| font_index(*c) != idx).map_or(rest.len(), |(i, _)| i);
+        let (run, tail) = rest.split_at(end);
+        let font = &fonts()[idx];
+        imageproc::drawing::draw_text_mut(img, color, x, y, scale, font, run);
+        x += imageproc::drawing::text_size(scale, font, run).0 as i32;
+        rest = tail;
+    }
 }
 
 /// Rasterise `doc` over `original`. Blur always samples `original`, never the annotated buffer.
@@ -113,15 +146,7 @@ fn note(img: &mut RgbaImage, s: &Shape, p: Pos, text: &str, background: bool) {
             }
         }
     }
-    imageproc::drawing::draw_text_mut(
-        img,
-        Rgba(s.color),
-        p.x as i32,
-        p.y as i32,
-        PxScale::from(note_px(s.size)),
-        font(),
-        text,
-    );
+    draw_text(img, Rgba(s.color), p.x as i32, p.y as i32, PxScale::from(note_px(s.size)), text);
 }
 
 #[cfg(test)]
@@ -137,6 +162,33 @@ mod tests {
 
     fn striped(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, _| if x % 2 == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) })
+    }
+
+    #[test]
+    fn note_uses_fallback_font_for_cjk_and_emoji() {
+        if fonts().len() < 2 {
+            return; // no system fallback fonts on this machine
+        }
+        assert_eq!(font_index('a'), 0);
+        assert!(font_index('\u{4e2d}') > 0, "CJK should come from a fallback font");
+        let img = white(200, 80);
+        let mut d = Doc::default();
+        d.add(ShapeKind::Note { pos: pos(5.0, 5.0), text: "\u{4e2d}\u{6587}ab".into() }, [0, 0, 0, 255], 4.0);
+        let out = render(&img, &d, false);
+        let dark = out.pixels().filter(|p| p.0[0] < 100).count();
+        assert!(dark > 100, "CJK glyphs should be drawn, got {dark} dark pixels");
+    }
+
+    #[test]
+    fn note_draws_emoji_from_symbol_font() {
+        if fonts().len() < 2 {
+            return;
+        }
+        let img = white(120, 80);
+        let mut d = Doc::default();
+        d.add(ShapeKind::Note { pos: pos(5.0, 5.0), text: "\u{1F600}".into() }, [0, 0, 0, 255], 4.0);
+        let dark = render(&img, &d, false).pixels().filter(|p| p.0[0] < 100).count();
+        assert!(dark > 50, "emoji should have visible pixels, got {dark}");
     }
 
     #[test]

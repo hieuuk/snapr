@@ -160,6 +160,13 @@ impl App {
         cfg_path: std::path::PathBuf,
         cfg_err: Option<String>,
     ) -> Result<Self, String> {
+        // Notes with CJK/emoji: let egui fall back to the same system fonts the saved image uses.
+        let mut defs = egui::FontDefinitions::default();
+        for (name, bytes) in annotate::render::system_fallbacks() {
+            defs.font_data.insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            defs.families.entry(egui::FontFamily::Proportional).or_default().push(name);
+        }
+        cc.egui_ctx.set_fonts(defs);
         let (tx, rx) = mpsc::channel();
         let mut hotkeys = Hotkeys::new()?;
         hotkeys.apply(&cfg.load());

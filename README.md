@@ -51,7 +51,7 @@ Nothing leaves your PC. With `[telemetry] enabled = true`, snapr writes a local 
 - Windows only.
 - Some apps (for example Signal with *Screen security* on) block capture and come out black; turn that setting off in the app.
 - One monitor per capture; no scrolling capture.
-- Notes use a Latin font; emoji and CJK text will not render in the saved image.
+- Notes use system fonts for CJK and symbols; emoji are drawn in monochrome.
 
 ## Build
 
