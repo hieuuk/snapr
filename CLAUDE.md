@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Snapr is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload. Design: `docs/superpowers/specs/2026-10-14-clippy-design.md`; plan: `docs/superpowers/plans/2026-10-14-clippy.md`.
+Snapr is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload.
 
 ## Commands
 
