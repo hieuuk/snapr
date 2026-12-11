@@ -5,6 +5,8 @@ mod capture;
 mod config;
 mod controls;
 mod hotkeys;
+#[cfg(target_os = "linux")]
+mod linux;
 mod output;
 mod overlay;
 mod platform;
@@ -16,7 +18,7 @@ use arc_swap::ArcSwap;
 use std::sync::Arc;
 
 fn main() -> eframe::Result {
-    capture::set_dpi_aware();
+    crate::platform::init();
 
     let dir = config::config_dir();
     if let Some(parent) = dir.parent() {
@@ -52,7 +54,7 @@ fn main() -> eframe::Result {
 
     if !platform::first_instance() {
         log::info!("second instance refused");
-        platform::info_box("snapr is already running. Look for its icon in the system tray.");
+        platform::info_box(&format!("snapr is already running. Look for its icon in the {}.", platform::TRAY_NAME));
         return Ok(());
     }
 
@@ -61,15 +63,17 @@ fn main() -> eframe::Result {
     telemetry::init(dir, cfg.telemetry.enabled, cfg.telemetry.max_file_mb);
     let shared = Arc::new(ArcSwap::from_pointee(cfg));
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("snapr")
+            .with_app_id("snapr")
             .with_visible(false)
             .with_decorations(false)
             .with_taskbar(false)
             .with_always_on_top(),
         ..Default::default()
     };
+    platform::tune_native_options(&mut options);
     let result = eframe::run_native(
         "snapr",
         options,

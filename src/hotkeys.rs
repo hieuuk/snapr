@@ -1,10 +1,13 @@
 use crate::capture::Mode;
 use crate::config::{self, Config, Target};
-use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
+use global_hotkey::hotkey::HotKey;
 use std::str::FromStr;
 
+/// The registered global hotkeys. Windows registers them with the OS via `global-hotkey`;
+/// Linux registers them with KDE's kglobalaccel (see `linux::shortcuts`).
 pub struct Hotkeys {
-    mgr: GlobalHotKeyManager,
+    #[cfg(windows)]
+    mgr: global_hotkey::GlobalHotKeyManager,
     active: Vec<(HotKey, Mode, Target)>,
 }
 
@@ -26,19 +29,56 @@ fn parse_key(s: &str) -> Result<HotKey, String> {
     HotKey::from_str(s).map_err(|e| format!("{s:?}: {e}"))
 }
 
+/// Name shown for entry `i` of `parse_all` (KDE lists it in its shortcut settings).
+#[cfg_attr(windows, allow(dead_code))]
+fn label(i: usize, mode: Mode) -> String {
+    match i {
+        0..3 => format!("Capture {}", mode.name()),
+        n => format!("Capture {} (extra hotkey {})", mode.name(), n - 2),
+    }
+}
+
 impl Hotkeys {
-    pub fn new() -> Result<Self, String> {
-        Ok(Self { mgr: GlobalHotKeyManager::new().map_err(|e| e.to_string())?, active: Vec::new() })
+    /// `on_press(id)` runs on whatever thread delivers the key press; `id` is `HotKey::id()`.
+    pub fn new(on_press: impl Fn(u32) + Send + Sync + 'static) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e: global_hotkey::GlobalHotKeyEvent| {
+                // The settings window is recording a key combo; it may be one that is registered here.
+                if e.state == global_hotkey::HotKeyState::Pressed && !crate::platform::hotkey_capture_active() {
+                    on_press(e.id);
+                }
+            }));
+            Ok(Self { mgr: global_hotkey::GlobalHotKeyManager::new().map_err(|e| e.to_string())?, active: Vec::new() })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use crate::linux::shortcuts;
+            // A settings window that crashed mid-capture would leave every KDE shortcut paused.
+            let _ = shortcuts::block_all(false);
+            shortcuts::listen(move |action| {
+                if let Some(id) = shortcuts::id_of_action(action) {
+                    on_press(id);
+                }
+            })?;
+            Ok(Self { active: Vec::new() })
+        }
     }
 
     /// Replace all registered hotkeys with `cfg`'s. Failures are logged and skipped.
     pub fn apply(&mut self, cfg: &Config) {
+        #[cfg(windows)]
         for (hk, ..) in self.active.drain(..) {
             let _ = self.mgr.unregister(hk);
         }
-        for (mode, target, parsed) in parse_all(cfg) {
+        #[cfg(target_os = "linux")]
+        self.active.clear();
+        for (i, (mode, target, parsed)) in parse_all(cfg).into_iter().enumerate() {
             let result = parsed.and_then(|hk| {
-                self.mgr.register(hk).map_err(|e| e.to_string())?;
+                if self.active.iter().any(|(a, ..)| a.id() == hk.id()) {
+                    return Err("used twice in the config".to_string());
+                }
+                self.register(i, mode, &hk)?;
                 Ok(hk)
             });
             match result {
@@ -52,10 +92,38 @@ impl Hotkeys {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            // Entries from earlier runs or older configs would otherwise stay reserved in KDE.
+            use crate::linux::shortcuts;
+            for action in shortcuts::registered_actions() {
+                if !self.active.iter().any(|(hk, ..)| shortcuts::action_name(hk.id()) == action) {
+                    shortcuts::unregister(&action);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn register(&mut self, _i: usize, _mode: Mode, hk: &HotKey) -> Result<(), String> {
+        self.mgr.register(*hk).map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register(&mut self, i: usize, mode: Mode, hk: &HotKey) -> Result<(), String> {
+        crate::linux::shortcuts::register(&label(i, mode), hk)
     }
 
     pub fn action_for(&self, id: u32) -> Option<(Mode, Target)> {
         self.active.iter().find(|(hk, ..)| hk.id() == id).map(|(_, m, t)| (*m, t.clone()))
+    }
+
+    /// We are quitting: tell the desktop nobody serves these keys now.
+    pub fn shutdown(&self) {
+        #[cfg(target_os = "linux")]
+        for (hk, ..) in &self.active {
+            crate::linux::shortcuts::deactivate(&crate::linux::shortcuts::action_name(hk.id()));
+        }
     }
 }
 

@@ -10,15 +10,11 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
-};
 
 /// Output threads still running; Quit waits for these so a PNG is never cut short.
 static PENDING_OUTPUT: AtomicUsize = AtomicUsize::new(0);
@@ -148,7 +144,7 @@ pub struct App {
     state: State,
     /// eframe can show the window after its first paint despite `with_visible(false)`.
     hid_frames: u8,
-    tray: tray_icon::TrayIcon,
+    tray: crate::tray::Tray,
     /// None if the watcher could not start: the app then runs without hot reload.
     _watcher: Option<notify::RecommendedWatcher>,
 }
@@ -168,49 +164,39 @@ impl App {
         }
         cc.egui_ctx.set_fonts(defs);
         let (tx, rx) = mpsc::channel();
-        let mut hotkeys = Hotkeys::new()?;
+        let ctx = cc.egui_ctx.clone();
+        let t = tx.clone();
+        let mut hotkeys = Hotkeys::new(move |id| {
+            let _ = t.send(Cmd::Hotkey(id));
+            ctx.request_repaint();
+        })?;
         hotkeys.apply(&cfg.load());
 
         let ctx = cc.egui_ctx.clone();
         let t = tx.clone();
-        global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |e: global_hotkey::GlobalHotKeyEvent| {
-            // The settings window is recording a key combo; it may be one that is registered here.
-            if e.state == global_hotkey::HotKeyState::Pressed && !crate::platform::hotkey_capture_active() {
-                let _ = t.send(Cmd::Hotkey(e.id));
-                ctx.request_repaint();
-            }
-        }));
-        let ctx = cc.egui_ctx.clone();
-        let t = tx.clone();
         let cfg_for_menu = cfg.clone();
         let config_path = cfg_path.clone();
-        tray_icon::menu::MenuEvent::set_event_handler(Some(move |e: tray_icon::menu::MenuEvent| {
-            let open = |p: std::path::PathBuf| {
-                // explorer opens folders, and files in their default app.
-                if let Err(err) = std::process::Command::new("explorer").arg(&p).spawn() {
-                    log::error!("cannot open {}: {err}", p.display());
-                }
-            };
-            if e.id.0 == "folder" {
+        let tray = crate::tray::build(move |id| match id {
+            "folder" => {
                 let dir = cfg_for_menu.load().save_dir.clone();
                 let _ = std::fs::create_dir_all(&dir);
-                open(dir);
-            } else if e.id.0 == "config" {
-                open(config_path.clone());
-            } else if e.id.0 == "log" {
-                open(config_path.with_file_name("snapr.log"));
-            } else if e.id.0 == "settings" {
+                crate::platform::open_path(&dir);
+            }
+            "config" => crate::platform::open_path(&config_path),
+            "log" => crate::platform::open_path(&config_path.with_file_name("snapr.log")),
+            "settings" => {
                 // Separate process: the settings window cannot disturb capture.
                 match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn()) {
-                    Ok(_) => {}
+                    // Reap it when it closes so it does not linger as a zombie.
+                    Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
                     Err(err) => log::error!("cannot open settings: {err}"),
                 }
-            } else {
+            }
+            _ => {
                 let _ = t.send(Cmd::Quit);
                 ctx.request_repaint();
             }
-        }));
-        let tray = crate::tray::build()?;
+        })?;
 
         let ctx = cc.egui_ctx.clone();
         let watcher = config::watch(cfg_path, cfg.clone(), move |err| {
@@ -244,7 +230,7 @@ impl App {
             Some(e) => format!("snapr - config error: {e}").chars().take(120).collect(),
             None => "snapr".to_string(),
         };
-        if let Err(e) = self.tray.set_tooltip(Some(&tip)) {
+        if let Err(e) = self.tray.set_tooltip(&tip) {
             log::warn!("tray tooltip not updated: {e}");
         } else {
             log::info!("tray tooltip: {tip}");
@@ -257,6 +243,7 @@ impl App {
         while PENDING_OUTPUT.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        self.hotkeys.shutdown();
         telemetry::event("app_quit", json!({}));
         telemetry::flush();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -285,7 +272,7 @@ impl App {
             egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], shot.image.as_raw()),
             TextureOptions::LINEAR,
         );
-        place_window(ctx, frame, shot.origin, (w, h));
+        crate::platform::show_overlay(ctx, frame, shot.origin, (w, h));
 
         let cfg = self.cfg.load();
         let palette: Vec<[u8; 4]> = cfg.annotate.palette.iter().map(|s| parse_color(s)).collect();
@@ -309,7 +296,7 @@ impl App {
             sel,
             hover_window: None,
             controls: vec![Vec::new(); shot.windows.len()],
-            controls_rx: (mode == Mode::Region && cfg.snap_windows && cfg.detect_controls).then(|| spawn_controls(ctx, &shot)),
+            controls_rx: (cfg!(windows) && mode == Mode::Region && cfg.snap_windows && cfg.detect_controls).then(|| spawn_controls(ctx, &shot)),
             doc: Doc::default(),
             tool: Tool::from_name(&cfg.annotate.default_tool),
             color: parse_color(&cfg.annotate.default_color),
@@ -336,22 +323,9 @@ impl App {
         self.state = State::Active(Box::new(session));
     }
 
-    fn go_idle(&mut self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    fn go_idle(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        crate::platform::hide_overlay(ctx, frame);
         self.state = State::Idle;
-    }
-}
-
-fn hwnd_of(frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
-    frame.window_handle().ok().and_then(|h| match h.as_raw() {
-        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
-        _ => None,
-    })
-}
-
-fn hide_native(frame: &eframe::Frame) {
-    if let Some(hwnd) = hwnd_of(frame) {
-        unsafe { ShowWindow(hwnd, SW_HIDE) };
     }
 }
 
@@ -375,26 +349,10 @@ fn spawn_controls(ctx: &egui::Context, shot: &Shot) -> mpsc::Receiver<(usize, Ve
     rx
 }
 
-/// Cover exactly the monitor (physical pixels), topmost, and take focus.
-fn place_window(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), size: (u32, u32)) {
-    if let Some(hwnd) = hwnd_of(frame) {
-        unsafe {
-            // Twice: moving onto a monitor with a different scale makes winit rescale the window
-            // (WM_DPICHANGED); the second call runs after that and pins the exact physical rect.
-            for _ in 0..2 {
-                SetWindowPos(hwnd, HWND_TOPMOST, origin.0, origin.1, size.0 as i32, size.1 as i32, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            }
-            SetForegroundWindow(hwnd);
-        }
-    }
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-}
-
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.hid_frames < 5 && matches!(self.state, State::Idle) {
-            hide_native(frame);
+            crate::platform::hide_now(ctx, frame);
             self.hid_frames += 1;
             ctx.request_repaint();
         }
@@ -413,18 +371,18 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let State::Active(mut s) = std::mem::replace(&mut self.state, State::Idle) else { return };
         let cfg = self.cfg.load_full();
         match s.frame(&ctx, ui, &cfg) {
             Outcome::Continue => self.state = State::Active(s),
             Outcome::Cancel => {
-                self.go_idle(&ctx);
+                self.go_idle(&ctx, frame);
                 telemetry::event("capture", s.report("cancelled"));
             }
             Outcome::Done(img, sel) => {
-                self.go_idle(&ctx);
+                self.go_idle(&ctx, frame);
                 let mut report = s.report("finished");
                 let target = s.target.clone();
                 // Encode + write + clipboard off the UI thread so the next hotkey is never blocked.

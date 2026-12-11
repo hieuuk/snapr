@@ -1,75 +1,73 @@
-//! "Start with Windows" = a value under HKCU\...\Run. Real registry state is the source of truth.
+//! "Start at login". Windows: a value under HKCU\...\Run (`autostart_windows.rs`).
+//! Linux: an XDG autostart entry, `~/.config/autostart/snapr.desktop`. Real OS state is the
+//! source of truth, not the config file.
 
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
-};
+#[cfg(windows)]
+#[path = "autostart_windows.rs"]
+mod imp;
 
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALUE_NAME: &str = "snapr";
-const ERROR_FILE_NOT_FOUND: u32 = 2;
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::path::{Path, PathBuf};
 
-fn wide(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
+    fn entry() -> Option<PathBuf> {
+        directories::BaseDirs::new().map(|d| d.config_dir().join("autostart").join("snapr.desktop"))
+    }
 
-/// The command Windows runs at login: the exe path in quotes (handles spaces).
-pub fn run_value(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
-}
-
-fn open(access: u32) -> Result<HKEY, String> {
-    let mut key: HKEY = std::ptr::null_mut();
-    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, access, &mut key) };
-    if rc == 0 { Ok(key) } else { Err(format!("registry open failed ({rc})")) }
-}
-
-pub fn is_enabled() -> bool {
-    let Ok(key) = open(KEY_QUERY_VALUE) else { return false };
-    let rc = unsafe {
-        RegQueryValueExW(key, wide(VALUE_NAME).as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
-    };
-    unsafe { RegCloseKey(key) };
-    rc == 0
-}
-
-pub fn set(enabled: bool) -> Result<(), String> {
-    let key = open(KEY_SET_VALUE)?;
-    let name = wide(VALUE_NAME);
-    let rc = if enabled {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let data = wide(&run_value(&exe));
-        unsafe { RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) }
-    } else {
-        match unsafe { RegDeleteValueW(key, name.as_ptr()) } {
-            ERROR_FILE_NOT_FOUND => 0, // already off
-            rc => rc,
+    /// Desktop-entry Exec quoting: the path in double quotes, with `"`, `` ` ``, `$`, `\` escaped.
+    pub fn exec_value(exe: &Path) -> String {
+        let mut s = String::from("\"");
+        for c in exe.to_string_lossy().chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                s.push('\\');
+            }
+            s.push(c);
         }
-    };
-    unsafe { RegCloseKey(key) };
-    if rc == 0 { Ok(()) } else { Err(format!("registry write failed ({rc})")) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn run_value_quotes_the_path() {
-        assert_eq!(run_value(Path::new(r"C:\Program Files\snapr\snapr.exe")), r#""C:\Program Files\snapr\snapr.exe""#);
+        s.push('"');
+        s
     }
 
-    #[test]
-    #[ignore = "writes the real registry"]
-    fn registry_round_trip() {
-        let was = is_enabled();
-        set(true).unwrap();
-        assert!(is_enabled());
-        set(false).unwrap();
-        assert!(!is_enabled());
-        set(was).unwrap();
+    pub fn desktop_entry(exe: &Path) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Snapr\nComment=Screenshot tool\nExec={}\nIcon=snapr\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-phase=2\n",
+            exec_value(exe)
+        )
+    }
+
+    /// On if the entry exists and is not switched off with `Hidden=true`.
+    pub fn is_enabled() -> bool {
+        entry().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| !t.lines().any(|l| l.trim() == "Hidden=true"))
+    }
+
+    pub fn set(enabled: bool) -> Result<(), String> {
+        let path = entry().ok_or("no home directory")?;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+            std::fs::write(&path, desktop_entry(&exe)).map_err(|e| e.to_string())
+        } else {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn exec_is_quoted_and_escaped() {
+            assert_eq!(exec_value(Path::new("/home/a b/.local/bin/snapr")), r#""/home/a b/.local/bin/snapr""#);
+            assert_eq!(exec_value(Path::new("/x/$y")), r#""/x/\$y""#);
+            assert!(desktop_entry(Path::new("/usr/bin/snapr")).contains("Exec=\"/usr/bin/snapr\"\n"));
+        }
     }
 }
+
+pub use imp::{is_enabled, set};
+
+/// What the toggle is called on this OS.
+pub const LABEL: &str = if cfg!(windows) { "Start with Windows" } else { "Start at login" };
+pub const HINT: &str = if cfg!(windows) { "Automatically start Snapr when Windows starts." } else { "Automatically start Snapr when you log in." };

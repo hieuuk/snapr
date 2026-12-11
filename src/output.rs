@@ -51,7 +51,21 @@ pub fn save_png(img: &RgbaImage, dir: &Path, format: &str) -> std::io::Result<Pa
 }
 
 pub fn copy_clipboard(img: &RgbaImage) -> Result<(), arboard::Error> {
+    #[cfg(windows)]
     let mut cb = arboard::Clipboard::new()?;
+    // X11 (and XWayland): the owning process serves the data on paste, so keep one clipboard
+    // alive for the life of the app instead of dropping it right after the copy.
+    #[cfg(not(windows))]
+    let mut cb = {
+        static CB: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+        let mut guard = CB.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            *guard = Some(arboard::Clipboard::new()?);
+        }
+        guard
+    };
+    #[cfg(not(windows))]
+    let cb = cb.as_mut().expect("set above");
     cb.set_image(arboard::ImageData {
         width: img.width() as usize,
         height: img.height() as usize,

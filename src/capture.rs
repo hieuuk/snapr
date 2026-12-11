@@ -1,9 +1,7 @@
+//! Freeze the monitor under the cursor and list its visible windows.
+//! Windows: xcap. Linux (KDE Plasma): KWin over D-Bus, see `linux::kwin`.
+
 use image::RgbaImage;
-use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -56,23 +54,20 @@ impl Rect {
 
 pub struct Shot {
     pub image: RgbaImage,
-    /// Top-left of the monitor in virtual-desktop physical pixels.
+    /// Top-left of the monitor in the coordinates the overlay window is placed in
+    /// (Windows: virtual-desktop physical pixels; Linux: X11 root coordinates).
     pub origin: (i32, i32),
     pub scale_factor: f32,
     /// Visible top-level windows, topmost first, in image-local pixels, clipped to the image.
     pub windows: Vec<Rect>,
-    /// HWND of each entry in `windows`.
+    /// HWND of each entry in `windows` (Windows only; 0 elsewhere).
     pub window_ids: Vec<isize>,
 }
 
-/// Call once at startup so every coordinate we see is a physical pixel.
-pub fn set_dpi_aware() {
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
-}
-
+#[cfg(windows)]
 fn cursor() -> (i32, i32) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut p = POINT { x: 0, y: 0 };
     unsafe {
         GetCursorPos(&mut p);
@@ -80,7 +75,11 @@ fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::kwin::grab;
+
 /// Freeze the monitor under the cursor.
+#[cfg(windows)]
 pub fn grab() -> Result<Shot, String> {
     let (cx, cy) = cursor();
     let mon = xcap::Monitor::from_point(cx, cy)
@@ -129,7 +128,7 @@ mod tests {
     #[test]
     #[ignore = "needs a real desktop"]
     fn grab_smoke() {
-        set_dpi_aware();
+        crate::platform::init();
         let s = grab().unwrap();
         assert!(s.image.width() > 0 && s.image.height() > 0);
         println!("{}x{} windows={}", s.image.width(), s.image.height(), s.windows.len());

@@ -51,14 +51,16 @@ pub struct SettingsApp {
 }
 
 pub fn run(path: PathBuf) -> eframe::Result {
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Snapr Settings")
+            .with_app_id("snapr")
             .with_icon(window_icon())
             .with_inner_size([860.0, 760.0])
             .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
+    crate::platform::tune_native_options(&mut options);
     eframe::run_native(
         "Snapr Settings",
         options,
@@ -180,7 +182,7 @@ impl SettingsApp {
         if autostart::is_enabled() != self.draft.autostart
             && let Err(e) = autostart::set(self.draft.autostart)
         {
-            self.status = Some((true, format!("Saved, but could not change Start with Windows: {e}")));
+            self.status = Some((true, format!("Saved, but could not change {}: {e}", autostart::LABEL)));
             return;
         }
         self.status = Some((false, "Saved. Changes apply now. If a hotkey does nothing, another program may own it (see snapr.log).".into()));
@@ -251,7 +253,7 @@ impl SettingsApp {
         let Some((target, _)) = &self.capture else { return };
         let target = *target;
         ctx.request_repaint();
-        match keys::poll() {
+        match keys::poll(ctx) {
             keys::Poll::Idle => {}
             keys::Poll::Cancel => self.capture = None,
             keys::Poll::Done(s) => {
@@ -333,8 +335,8 @@ impl SettingsApp {
             self.show_error(ui, "filename_format");
             ui.horizontal(|ui| {
                 toggle(ui, &mut self.draft.autostart);
-                ui.label("Start with Windows");
-                ui.label(RichText::new("Automatically start Snapr when Windows starts.").color(MUTED));
+                ui.label(autostart::LABEL);
+                ui.label(RichText::new(autostart::HINT).color(MUTED));
             });
         });
         ui.add_space(6.0);
@@ -380,7 +382,10 @@ impl SettingsApp {
 
         rects[2] = card(ui, "Capture", "How Snapr behaves when you take a screenshot.", |ui| {
             ui.checkbox(&mut self.draft.snap_windows, "Click a window to pick it (region mode)");
-            ui.add_enabled(self.draft.snap_windows, egui::Checkbox::new(&mut self.draft.detect_controls, "Show a control under the cursor while selecting"));
+            // Control detection uses Windows UI Automation; there is no Linux equivalent wired up.
+            if cfg!(windows) {
+                ui.add_enabled(self.draft.snap_windows, egui::Checkbox::new(&mut self.draft.detect_controls, "Show a control under the cursor while selecting"));
+            }
         });
         ui.add_space(6.0);
 

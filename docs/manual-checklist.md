@@ -54,3 +54,14 @@ Defaults: `Ctrl+Shift+1` region, `Ctrl+Shift+2` fullscreen, `Ctrl+Shift+3` windo
 - [ ] Hand-add a `# comment` and an unknown key to config.toml, Save from the window: both still there.
 - [ ] Start with Windows ticked: shows under Task Manager > Startup apps; unticked: gone.
 - [ ] Break config.toml, open Settings: warning shown; Save: config.toml.bad holds the broken text.
+
+## Linux (KDE Plasma)
+Install with `packaging/linux/install.sh` (needed for KWin's screenshot permission). Config: `~/.config/snapr/config.toml`. Run once on Wayland and, if possible, on Plasma X11.
+- [ ] Ctrl+Shift+1/2/3 open the overlay on the monitor under the cursor, above the panel, with keyboard focus (Esc closes it).
+- [ ] `snapr.log` has no "falling back to the desktop portal" line (the KWin permission works).
+- [ ] The shortcuts are listed under System Settings > Keyboard > Shortcuts > Snapr. Changing a hotkey in Snapr's settings updates that list and removes the old entry.
+- [ ] Settings > Capture records Ctrl+Shift+3 and PrintScreen without firing a screenshot or Spectacle; after Esc or a recorded key, the global shortcuts work again.
+- [ ] Paste works in a Wayland app (e.g. Dolphin or Kate) and in an X11 app, also a minute after the capture.
+- [ ] Tray icon shows in the Plasma system tray; left-click opens Settings; menu items open the folder, config and log (xdg-open); Quit exits within 3 s.
+- [ ] Start at login toggle creates or removes `~/.config/autostart/snapr.desktop`; after logging out and in, snapr is running.
+- [ ] Starting snapr a second time shows "already running" and exits.

@@ -1,10 +1,16 @@
-//! Small Win32 helpers: single-instance guard and a message box for errors the user must see
-//! (the release build has no console).
+//! Win32 helpers: single-instance guard, message boxes for errors the user must see (the release
+//! build has no console), opening files, and placing the overlay window.
 
+use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW};
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
+};
 
 const SYNCHRONIZE: u32 = 0x0010_0000;
 
@@ -72,6 +78,57 @@ pub fn error_box(text: &str) {
 
 pub fn info_box(text: &str) {
     show("snapr", text, MB_ICONINFORMATION);
+}
+
+/// Call once at startup so every coordinate we see is a physical pixel.
+pub fn init() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Nothing to adjust on Windows.
+pub fn tune_native_options(_options: &mut eframe::NativeOptions) {}
+
+/// explorer opens folders, and files in their default app.
+pub fn open_path(p: &std::path::Path) {
+    if let Err(err) = std::process::Command::new("explorer").arg(p).spawn() {
+        log::error!("cannot open {}: {err}", p.display());
+    }
+}
+
+fn hwnd_of(frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
+    frame.window_handle().ok().and_then(|h| match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
+    })
+}
+
+/// Hide the window right now (eframe may show it after its first paint).
+pub fn hide_now(_ctx: &egui::Context, frame: &eframe::Frame) {
+    if let Some(hwnd) = hwnd_of(frame) {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+    }
+}
+
+/// Cover exactly the monitor (physical pixels), topmost, and take focus.
+pub fn show_overlay(ctx: &egui::Context, frame: &eframe::Frame, origin: (i32, i32), size: (u32, u32)) {
+    if let Some(hwnd) = hwnd_of(frame) {
+        unsafe {
+            // Twice: moving onto a monitor with a different scale makes winit rescale the window
+            // (WM_DPICHANGED); the second call runs after that and pins the exact physical rect.
+            for _ in 0..2 {
+                SetWindowPos(hwnd, HWND_TOPMOST, origin.0, origin.1, size.0 as i32, size.1 as i32, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+pub fn hide_overlay(ctx: &egui::Context, _frame: &eframe::Frame) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
 }
 
 #[cfg(test)]

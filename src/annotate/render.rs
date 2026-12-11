@@ -6,12 +6,37 @@ use std::sync::OnceLock;
 const BLUR_SIGMA: f32 = 8.0;
 
 /// Windows fonts used for characters the bundled font lacks (accents beyond Latin, CJK, emoji).
+#[cfg(windows)]
 const FALLBACK_FILES: [&str; 4] = ["segoeui.ttf", "msyh.ttc", "malgun.ttf", "seguisym.ttf"];
 
 /// Raw bytes of the installed fallback fonts, for both the saved image and the on-screen preview.
+#[cfg(windows)]
 pub fn system_fallbacks() -> Vec<(String, Vec<u8>)> {
     let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts");
     FALLBACK_FILES.iter().filter_map(|f| Some((format!("sys-{f}"), std::fs::read(dir.join(f)).ok()?))).collect()
+}
+
+/// Linux: ask fontconfig for a general sans font, then CJK, Korean and symbol coverage.
+/// Duplicates (one font covering several) are loaded once.
+#[cfg(not(windows))]
+pub fn system_fallbacks() -> Vec<(String, Vec<u8>)> {
+    const PATTERNS: [&str; 4] = ["sans-serif", "sans-serif:lang=zh-cn", "sans-serif:lang=ko", "Noto Sans Symbols2"];
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for pat in PATTERNS {
+        let out = std::process::Command::new("fc-match").args(["--format=%{file}", pat]).output();
+        if let Ok(o) = out
+            && o.status.success()
+        {
+            let p = std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+            if p.is_file() && !files.contains(&p) {
+                files.push(p);
+            }
+        }
+    }
+    files
+        .iter()
+        .filter_map(|p| Some((format!("sys-{}", p.file_name()?.to_string_lossy()), std::fs::read(p).ok()?)))
+        .collect()
 }
 
 /// Index 0 is the bundled font; the rest are whichever system fallbacks could be loaded.

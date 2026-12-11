@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Snapr is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload.
+Snapr is a small screenshot tool in Rust for Windows and KDE Plasma (Linux): global hotkey -> frozen-screen overlay (region / fullscreen / window) -> annotate (line, rect, note, blur) -> clipboard + auto-saved PNG. Deliberately no image editor, OCR or upload.
 
 ## Commands
 
@@ -10,6 +10,8 @@ Snapr is a small Windows-only screenshot tool in Rust: global hotkey -> frozen-s
 - All tests: `cargo test`; one test: `cargo test annotate::model::tests::undo_redo_round_trip`
 - Desktop smoke test for capture (ignored by default): `cargo test capture -- --include-ignored --nocapture`
 - Lint: `cargo clippy --all-targets`
+- Linux KWin capture smoke test (ignored by default): `cargo test kwin -- --include-ignored --nocapture`
+- Linux install for the current user: `packaging/linux/install.sh` (the KWin screenshot permission depends on its .desktop file; see below)
 - Overlay, hotkeys and tray have no automated tests; use `docs/manual-checklist.md`.
 
 ## Architecture
@@ -29,9 +31,20 @@ One long-lived process. `main.rs` sets DPI awareness, loads config, starts telem
 - **Rename.** The app was `clippy` before `snapr`; `config::migrate_legacy` copies `%APPDATA%\clippy\config.toml` to the new folder once. Tray menu: Settings, Open screenshots folder / config / log (via `explorer`), Quit. CI is `.github/workflows/ci.yml`; pushing a `v*` tag builds the zip + sha256 release.
 - **Telemetry** (`usage.jsonl`, off by default, local only) records counts/timings/enums only. Never log pixels, note text (length only), window titles or paths. Diagnostics go to `snapr.log` (only `snapr::` targets, to hide wgpu noise).
 
+## Linux (KDE Plasma)
+
+OS-specific code sits behind `cfg`: `platform/{windows,linux}.rs` share one API (single instance, message boxes, `open_path`, show/hide overlay); `src/linux/` holds the KDE backends. Windows-only dependencies (`windows-sys`, `xcap`, `tray-icon`, `uiautomation`) are target-gated in Cargo.toml.
+
+- **Window system.** eframe is forced onto X11 (XWayland under Wayland) via `platform::tune_native_options`, because Wayland clients cannot hide, position or keep themselves on top. `linux/x11.rs` (x11rb) sets fullscreen/above before map, activates with source indication 2 after map, finds monitor origins via RandR (output names match KWin's) and reads key state for the settings capture box.
+- **Capture** (`linux/kwin.rs`). A KWin script (loaded over D-Bus, ~4 ms) reports cursor, screens and the window stack back to a zbus object. Pixels come from `org.kde.KWin.ScreenShot2.CaptureScreen`, which KWin only allows when a .desktop file whose `Exec` is the binary's canonical path lists `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2` (written by `install.sh`). Otherwise it falls back to the XDG screenshot portal and deletes the file it writes.
+- **Hotkeys** (`linux/shortcuts.rs`). kglobalaccel over D-Bus: action `hk-<HotKey::id hex>`, `setShortcut` with NoAutoloading so the config wins, stale actions unregistered on apply. Shift+digit also registers the US-shifted symbol (`Ctrl+!`). On Plasma 6 Wayland `blockGlobalShortcuts` does nothing; the settings capture box grabs the X11 keyboard instead (XWayland turns that into a shortcut inhibitor).
+- **Tray** is a StatusNotifierItem (`ksni`). **Autostart** is `~/.config/autostart/snapr.desktop`. **Clipboard**: one `arboard::Clipboard` is kept alive (an X11 owner serves pastes).
+- Testing without a keyboard: python-evdev with `/dev/uinput` (user is in group `input`) can send real key and pointer events that KWin treats as hardware.
+
 ## Gotchas
 
+- `notify` on Linux reports file *reads* (inotify access events); the config watcher ignores `EventKind::Access`, or every reload would trigger the next.
 - Default hotkeys are Ctrl+Shift+1/2/3; another app may already own a key. Registration failures are logged and skipped, not fatal.
-- `platform.rs`: single-instance mutex and message boxes (release builds have no console, so startup failures must be shown there). Quit waits up to 3 s for in-flight saves (`PENDING_OUTPUT`), then closes the viewport; do not use `process::exit`.
+- `platform/`: single-instance lock and message boxes (release builds have no console, so startup failures must be shown there). Quit waits up to 3 s for in-flight saves (`PENDING_OUTPUT`), then closes the viewport; do not use `process::exit`.
 - Config errors show in the tray tooltip (`App::set_config_error`); the tray accessibility name does not mirror it, so verify via `snapr.log`.
 - Dependencies are recent (eframe 0.36: `App::ui`/`logic`, not `update`); check the source in `~/.cargo/registry` rather than older docs.

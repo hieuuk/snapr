@@ -178,7 +178,7 @@ pub fn migrate_legacy(new_dir: &Path, old_dir: &Path) {
 
 pub const DEFAULT_FILE: &str = "# snapr config. Saved changes are applied immediately.\n\
 # Only set what you want to change; everything else uses defaults.\n\
-# save_dir = \"C:\\\\Users\\\\you\\\\Pictures\\\\Screenshots\"\n\
+# save_dir = 'C:\\Users\\you\\Pictures\\Screenshots'   # Linux: '/home/you/Pictures/Screenshots'\n\
 # filename_format = \"snapr_%Y-%m-%d_%H-%M-%S\"\n\
 \n\
 [hotkeys]\n\
@@ -251,7 +251,10 @@ pub fn watch(
     let (tx, rx) = mpsc::channel::<()>();
     let name = path.file_name().map(|n| n.to_owned());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        // Linux (inotify) also reports reads; the reload itself reads the file, so reacting to
+        // those would reload forever.
         if let Ok(ev) = res
+            && !matches!(ev.kind, notify::EventKind::Access(_))
             && ev.paths.iter().any(|p| p.file_name().map(|n| n.to_owned()) == name) {
                 let _ = tx.send(());
             }
@@ -357,6 +360,24 @@ mod tests {
         std::fs::rename(&tmp, &path).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("reload event"), None);
         assert!(shared.load().telemetry.enabled);
+    }
+
+    #[test]
+    fn reading_the_file_does_not_trigger_a_reload() {
+        // inotify reports opens/reads; reacting to them made every reload trigger the next.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let shared: Shared = Arc::new(ArcSwap::from_pointee(Config::default()));
+        let (tx, rx) = mpsc::channel();
+        let _w = watch(path.clone(), shared, move |err| {
+            let _ = tx.send(err);
+        })
+        .unwrap();
+        std::fs::write(&path, "[telemetry]\nenabled = true\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("reload event"), None);
+        let _ = std::fs::read_to_string(&path).unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(800)).is_err(), "a read caused a reload");
     }
 
     #[test]

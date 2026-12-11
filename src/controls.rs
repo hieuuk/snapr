@@ -1,13 +1,19 @@
 //! Child-control rectangles of a window via UI Automation, for click-to-pick in region mode.
 //! Walked on a worker thread: big trees (browsers, Electron) are slow, so the walk is capped.
+//! Windows only; elsewhere `collect` finds nothing and the overlay never asks.
 
 use crate::capture::Rect;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const MAX_ELEMENTS: usize = 1500;
+#[cfg(windows)]
 const MAX_DEPTH: usize = 12;
+#[cfg(windows)]
 const BUDGET: Duration = Duration::from_millis(500);
 /// Smaller than this is noise (separators, hairlines).
+#[cfg(windows)]
 const MIN_SIDE: u32 = 8;
 
 /// Smallest rect containing `(x, y)`; ties go to the later (deeper) entry.
@@ -19,12 +25,19 @@ pub fn smallest_containing(rects: &[Rect], x: f32, y: f32) -> Option<Rect> {
         .copied()
 }
 
+#[cfg(not(windows))]
+pub fn collect(_hwnd: isize, _origin: (i32, i32), _image: (u32, u32), _window: Rect) -> Vec<Rect> {
+    Vec::new()
+}
+
 /// Visible descendants of `hwnd`, in image-local pixels (`origin` = monitor top-left),
 /// clipped to the image and to the window itself. Empty on any UIA failure.
+#[cfg(windows)]
 pub fn collect(hwnd: isize, origin: (i32, i32), image: (u32, u32), window: Rect) -> Vec<Rect> {
     collect_inner(hwnd, origin, image, window).unwrap_or_default()
 }
 
+#[cfg(windows)]
 fn collect_inner(hwnd: isize, origin: (i32, i32), image: (u32, u32), window: Rect) -> uiautomation::Result<Vec<Rect>> {
     use uiautomation::UIAutomation;
     let ui = UIAutomation::new()?;
@@ -63,6 +76,7 @@ fn collect_inner(hwnd: isize, origin: (i32, i32), image: (u32, u32), window: Rec
     Ok(out)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn clip_to(r: Rect, w: Rect) -> Option<Rect> {
     let x0 = r.x.max(w.x);
     let y0 = r.y.max(w.y);
@@ -93,10 +107,11 @@ mod tests {
         assert_eq!(clip_to(r(200, 0, 10, 10), r(0, 0, 100, 100)), None);
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a real desktop"]
     fn collect_desktop_window_smoke() {
-        crate::capture::set_dpi_aware();
+        crate::platform::init();
         let s = crate::capture::grab().unwrap();
         let n: usize = s.windows.iter().zip(&s.window_ids).take(3).map(|(w, id)| collect(*id, s.origin, s.image.dimensions(), *w).len()).sum();
         println!("controls in top 3 windows: {n}");

@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Snapr
+GenericName=Screenshot Tool
+Comment=Region, window or fullscreen screenshots with quick annotations
+Exec=@BIN@
+Icon=snapr
+Terminal=false
+Categories=Utility;Graphics;
+Keywords=screenshot;capture;snip;annotate;
+StartupWMClass=snapr
+SingleMainWindow=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Settings
+Exec=@BIN@ --settings
