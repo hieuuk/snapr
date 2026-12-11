@@ -191,8 +191,8 @@ mod tests {
 
     #[test]
     fn note_uses_fallback_font_for_cjk_and_emoji() {
-        if fonts().len() < 2 {
-            return; // no system fallback fonts on this machine
+        if !fonts()[1..].iter().any(|f| f.glyph_id('\u{4e2d}').0 != 0) {
+            return; // no CJK fallback font on this machine (e.g. a bare CI runner)
         }
         assert_eq!(font_index('a'), 0);
         assert!(font_index('\u{4e2d}') > 0, "CJK should come from a fallback font");
